@@ -80,6 +80,14 @@ fn main() -> anyhow::Result<()> {
     let app = gpui_kit::application()
         .with_assets(assets::AllAssets)
         .with_quit_mode(QuitMode::Explicit);
+    // The menu bar icon stands for the resident app. `app` adds the Dock icon
+    // while a window is open, so a login launch never flashes one.
+    #[cfg(target_os = "macos")]
+    let app = if start.mode.resident {
+        app.with_windowing(gpui_kit::WindowingRequest::Headless)
+    } else {
+        app
+    };
     #[cfg(target_os = "macos")]
     app.on_reopen({
         let tx = events.clone();

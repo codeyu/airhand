@@ -7,7 +7,9 @@ use std::{
 
 use airhand_host::management::Action;
 use async_channel::{Receiver, Sender};
-use gpui_kit::{AnyWindowHandle, App, AppContext, AsyncApp, ClipboardItem, Entity, WeakEntity};
+use gpui_kit::{
+    ActivationPolicy, AnyWindowHandle, App, AppContext, AsyncApp, ClipboardItem, Entity, WeakEntity,
+};
 use tracing::{error, warn};
 
 use crate::{
@@ -18,6 +20,17 @@ use crate::{
     ui,
     workspace::Workspace,
 };
+
+/// macOS: with a menu bar icon, the Dock icon and the ⌘Tab entry last only as
+/// long as a window does. Without one they are the only way back to Airhand.
+/// Other platforms ignore the policy.
+fn dock_policy(tray: bool, windows: usize) -> ActivationPolicy {
+    if tray && windows == 0 {
+        ActivationPolicy::Accessory
+    } else {
+        ActivationPolicy::Regular
+    }
+}
 
 pub fn run(start: Startup, events: Sender<Event>, rx: Receiver<Event>, cx: &mut App) {
     let Startup { mode, instance } = start;
@@ -104,6 +117,7 @@ pub fn run(start: Startup, events: Sender<Event>, rx: Receiver<Event>, cx: &mut 
             if tray.borrow().is_none() && (cx.windows().is_empty() || (closed_main && mode.share)) {
                 let _ = events.try_send(Event::Quit);
             }
+            cx.set_activation_policy(dock_policy(tray.borrow().is_some(), cx.windows().len()));
         })
         .detach();
     }
@@ -192,9 +206,13 @@ pub fn run(start: Startup, events: Sender<Event>, rx: Receiver<Event>, cx: &mut 
                     };
                     if let Err(e) = main.show(navigate, cx).await {
                         error!("cannot open Airhand: {e:#}");
-                        if tray.borrow().is_none() {
-                            cx.update(|cx| cx.quit());
-                        }
+                        let tray = tray.borrow().is_some();
+                        cx.update(|cx| {
+                            cx.set_activation_policy(dock_policy(tray, cx.windows().len()));
+                            if !tray {
+                                cx.quit();
+                            }
+                        });
                         continue;
                     }
                     if let Some((handle, _)) = main.window {
@@ -296,7 +314,11 @@ impl Desktop {
                     workspace
                 }),
         };
-        let options = cx.update(ui::main_window);
+        // Before the window opens, so that activating it also brings the menus.
+        let options = cx.update(|cx| {
+            cx.set_activation_policy(ActivationPolicy::Regular);
+            ui::main_window(cx)
+        });
         self.window = Some(match loaded {
             Ok(workspace) => {
                 let task = cx.update(|cx| {
@@ -335,3 +357,16 @@ impl Desktop {
 
 #[cfg(all(test, windows, debug_assertions))]
 mod tests;
+
+#[cfg(test)]
+mod dock_tests {
+    use super::*;
+
+    #[test]
+    fn the_dock_icon_lasts_as_long_as_a_window_unless_there_is_no_menu_bar_icon() {
+        assert_eq!(dock_policy(true, 0), ActivationPolicy::Accessory);
+        assert_eq!(dock_policy(true, 1), ActivationPolicy::Regular);
+        assert_eq!(dock_policy(false, 0), ActivationPolicy::Regular);
+        assert_eq!(dock_policy(false, 2), ActivationPolicy::Regular);
+    }
+}

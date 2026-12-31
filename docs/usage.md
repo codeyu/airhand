@@ -21,7 +21,7 @@ The service adds one inbound UDP rule for this Airhand executable, the selected 
 
 ## Host (default)
 
-The **installed** desktop app starts the native tray and host. Windows installations for all users use a system service; per-user Windows, macOS and Linux installations host in the signed-in user's process. Open the main window from the tray (menu bar on macOS) to manage sharing or [control other devices](#controller).
+The **installed** desktop app starts the native tray and host. Windows installations for all users use a system service; per-user Windows, macOS and Linux installations host in the signed-in user's process. Open the main window from the tray (menu bar on macOS) to manage sharing or [control other devices](#controller). On macOS the Dock icon is shown only while a window is open. Closing every window leaves the menu bar icon, and sharing continues.
 
 | Launch | What happens |
 |---|---|
