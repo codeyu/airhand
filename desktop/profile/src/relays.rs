@@ -1,7 +1,7 @@
 //! Controller relay edits never affect host registration. Removing an entry
 //! or clearing its explicit pin keeps per-address trust and devices intact.
 use crate::{Profile, State, address, pin};
-use airhand_link::net::{format_fingerprint, parse_fingerprint};
+use airhand_link::net::{format_fingerprint, parse_access};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub struct Relay {
     pub name: String,
     pub server: String,
+    /// Canonical pin, with `#password` appended if the relay requires one.
     pub fingerprint: String,
 }
 
@@ -36,7 +37,7 @@ impl State {
 
     fn put_relay(&mut self, index: Option<usize>, relay: Relay, select: bool) -> Result<()> {
         self.expected(&relay.server)?;
-        if let Some(fp) = parse_fingerprint(&relay.fingerprint)? {
+        if let Some(fp) = parse_access(&relay.fingerprint)?.pin {
             self.remembered.insert(relay.server.clone(), fp);
         }
         if select || index.is_none_or(|i| self.relays[i].server == self.selected) {

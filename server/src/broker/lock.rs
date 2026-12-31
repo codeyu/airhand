@@ -28,17 +28,27 @@ pub(super) enum Rank {
     Watchers,
     /// 猜错控制码的计数（[`super::limits`]）
     Failures,
+    /// 同上，按更大的网段
+    WideFailures,
     /// 每个来源向每台被控端发起会话的计数
     Connects,
     /// 新分配控制码的计数
     NewCodes,
+    /// 同上，一天的
+    DailyCodes,
+    /// 试错接入密码的计数
+    Denied,
     /// 每个来源有几条连接
     Conns,
+    /// 每个来源有几条还没通过版本握手的连接
+    Pending,
+    /// 日志的额度
+    Logs,
 }
 
 impl Rank {
     #[cfg(debug_assertions)]
-    const ALL: [Rank; 10] = [
+    const ALL: [Rank; 15] = [
         Rank::Hosts,
         Rank::Reserved,
         Rank::Sessions,
@@ -46,9 +56,14 @@ impl Rank {
         Rank::Waiters,
         Rank::Watchers,
         Rank::Failures,
+        Rank::WideFailures,
         Rank::Connects,
         Rank::NewCodes,
+        Rank::DailyCodes,
+        Rank::Denied,
         Rank::Conns,
+        Rank::Pending,
+        Rank::Logs,
     ];
 }
 

@@ -37,6 +37,7 @@ pub fn relay_link(choice: &ServerChoice) -> Arc<LinkConfig> {
         return Arc::new(LinkConfig {
             server: server.clone(),
             trust: Trust::Pinned(REJECT),
+            password: None,
             name,
             os,
         });

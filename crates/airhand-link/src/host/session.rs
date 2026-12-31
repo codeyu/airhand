@@ -930,6 +930,7 @@ mod tests {
             origin: crate::host::Origin::Relay {
                 router: router.clone(),
                 code: 123456,
+                host: ("PC".into(), "test".into()),
             },
             session_id,
             init: init.clone(),

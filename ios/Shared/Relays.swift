@@ -4,6 +4,7 @@ import Foundation
 /// 地址决定连接、证书和设备的归属，备注名只用于显示。
 struct Relay: Codable, Equatable, Identifiable {
     var server: String
+    /// 服务器有接入密码时是 `指纹#密码`；显示和比对证书用 `pin`。
     var fingerprint = ""
     var name = ""
     var remembered: String?
@@ -11,7 +12,9 @@ struct Relay: Codable, Equatable, Identifiable {
 
     var id: String { server }
     var label: String { name.isEmpty ? server : name }
-    var verified: String? { fingerprint.isEmpty ? remembered : fingerprint }
+    var pin: String { fingerprint.firstIndex(of: "#").map { String(fingerprint[..<$0]) } ?? fingerprint }
+    /// 只有证书，不含密码
+    var verified: String? { fingerprint.isEmpty ? remembered : pin }
     var trustJson: Any {
         guard fingerprint.isEmpty, let remembered else { return NSNull() }
         return ["server": server, "fp": remembered]
@@ -64,7 +67,17 @@ struct Relay: Codable, Equatable, Identifiable {
         return "\(domain.lowercased()):\(n)"
     }
 
+    /// `指纹` 或 `指纹#密码`，规则与 airhand_link::net::parse_access 相同。密码区分大小写，不能没有指纹。
     static func normalizeFp(_ value: String) -> String? {
+        guard let at = value.firstIndex(of: "#") else { return normalizePin(value) }
+        guard let pin = normalizePin(String(value[..<at])), !pin.isEmpty else { return nil }
+        let password = value[value.index(after: at)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (12...128).contains(password.utf8.count), password.utf8.allSatisfy({ (0x21...0x7e).contains($0) }) else { return nil }
+        return "\(pin)#\(password)"
+    }
+
+    /// 只有证书指纹，不接受密码（首次连接时记住的证书）。
+    static func normalizePin(_ value: String) -> String? {
         let hex = value.filter { $0 != ":" && !$0.isWhitespace }
         guard value.allSatisfy(\.isWhitespace) || hex.count == 64 && hex.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
         return hex.lowercased()
@@ -81,7 +94,7 @@ struct Relay: Codable, Equatable, Identifiable {
             guard r.name.rangeOfCharacter(from: .controlCharacters) == nil else { continue }
             // 损坏的信任记录不能当成“尚未连接过”。
             if let fp = r.remembered {
-                guard pin.isEmpty, let learned = normalizeFp(fp), !learned.isEmpty else { continue }
+                guard pin.isEmpty, let learned = normalizePin(fp), !learned.isEmpty else { continue }
                 r.remembered = learned
             }
             guard seen.insert(address).inserted else { continue }
@@ -136,7 +149,7 @@ extension AppSettings {
 
     mutating func learnTrust(_ address: String, fp: String) {
         guard let old = relay(address), old.verified == nil, let i = relays.firstIndex(where: { $0.server == old.server }),
-              let learned = Relay.normalizeFp(fp), !learned.isEmpty else { return }
+              let learned = Relay.normalizePin(fp), !learned.isEmpty else { return }
         relays[i].remembered = learned
     }
 }

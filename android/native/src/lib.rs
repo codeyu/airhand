@@ -102,7 +102,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_checkFingerprint(
     fp: JString,
 ) -> jstring {
     let fp = get_string(&mut env, &fp).unwrap_or_default();
-    let r = airhand_link::net::parse_fingerprint(&fp)
+    let r = airhand_link::net::parse_access(&fp)
         .err()
         .map(|e| e.to_string());
     new_string(&mut env, r)

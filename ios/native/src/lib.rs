@@ -270,7 +270,7 @@ pub extern "C" fn ah_protocol_version() -> i32 {
 pub unsafe extern "C" fn ah_check_fingerprint(fp: *const c_char) -> *mut c_char {
     let fp = unsafe { read_str(fp) }.unwrap_or_default();
     out_str(
-        airhand_link::net::parse_fingerprint(&fp)
+        airhand_link::net::parse_access(&fp)
             .err()
             .map(|e| e.to_string()),
     )

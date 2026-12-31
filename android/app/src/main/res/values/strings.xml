@@ -271,8 +271,8 @@
     <string name="server_fingerprint">Certificate fingerprint</string>
     <string name="fingerprint_none">Not set: the server\'s certificate is remembered on the first connection</string>
     <string name="fingerprint_learned">Remembered certificate (%1$s)</string>
-    <string name="fingerprint_hint">SHA-256 fingerprint from the server log (64 hex digits, colons allowed). Leave blank to remember the first certificate and reject changes.</string>
-    <string name="fingerprint_invalid">The fingerprint must be 64 hex digits</string>
+    <string name="fingerprint_hint">SHA-256 fingerprint from the server log (64 hex digits, colons allowed). If the server has an access password, enter fingerprint#password. Leave blank to remember the first certificate and reject changes.</string>
+    <string name="fingerprint_invalid">The fingerprint must be 64 hex digits, optionally followed by # and a password of 12 to 128 characters without spaces</string>
     <string name="settings_this_device">This device</string>
     <string name="device_name">Device name</string>
     <string name="device_name_hint">The name others see when they connect</string>
@@ -818,6 +818,7 @@
     <!-- Problems (types, see problem.rs in Rust) -->
     <string name="problem_server_unreachable">Can\'t connect to the server: %1$s</string>
     <string name="problem_cert_mismatch">The certificate differs from the saved or remembered fingerprint. The connection may be intercepted. If you have confirmed the server changed certificates, enter the new fingerprint in Settings.</string>
+    <string name="problem_access_denied">The server requires an access password. In Settings, add #password after the certificate fingerprint.</string>
     <string name="problem_incompatible_update_app">Incompatible with the server: the server is newer, please update Airhand</string>
     <string name="problem_incompatible_update_server">Incompatible with the server: the server is older, please update the server</string>
     <string name="problem_server_lost">Lost the connection to the server: %1$s</string>

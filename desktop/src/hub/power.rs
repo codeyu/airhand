@@ -73,7 +73,7 @@ fn message(reply: &Reply, lan: bool) -> String {
             "请先连接这台设备，完成配对。",
             "Connect to this device first to complete pairing.",
         ),
-        Err(e @ (Problem::HostKeyChanged | Problem::CertMismatch | Problem::NotConnected
+        Err(e @ (Problem::HostKeyChanged | Problem::CertMismatch | Problem::AccessDenied | Problem::NotConnected
             | Problem::HostBusy | Problem::CodeNotFound | Problem::RateLimited
             | Problem::PeerIncompatible { .. } | Problem::Incompatible { .. })) => return session_problem(e, lan),
         // A timeout, dropped connection or unknown reply is not evidence

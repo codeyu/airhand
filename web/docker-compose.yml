@@ -30,7 +30,8 @@ services:
       # 容器可达的私网 IP:端口，逗号分隔；默认不允许直连。所有控制台用户都能看到并使用这些目标。
       AIRHAND_WEB_LAN_ALLOW: ${AIRHAND_WEB_LAN_ALLOW:-}
       # 中转服务器的证书指纹（docker compose logs airhand | grep fingerprint）。留空则第一次连上时记下服务器的证书
-      # （容器内 /data/server-trust.txt），之后证书变了就拒绝连接；服务器确实换了证书时停机后删掉那个文件
+      # （容器内 /data/server-trust.txt），之后证书变了就拒绝连接；服务器确实换了证书时停机后删掉那个文件。
+      # 中转有接入密码时写成 指纹#密码
       AIRHAND_SERVER_FP: ${AIRHAND_SERVER_FP:-}
       # 被控端托盘里"谁在控制"显示的名称
       AIRHAND_NAME: ${AIRHAND_NAME:-Airhand Web}

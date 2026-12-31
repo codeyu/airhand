@@ -415,14 +415,21 @@ impl HostStreams {
     ) -> Result<(Self, Admitted)> {
         let session_id = inc.session_id;
         let conn = &inc.conn;
-        let ((mut inbox, registration), scope, local) = match &inc.origin {
-            Origin::Relay { router, code } => {
-                (router.register(session_id), Scope::Relay(*code), None)
-            }
+        let lan = matches!(inc.origin, Origin::Lan { .. });
+        let ((mut inbox, registration), scope, host) = match &inc.origin {
+            Origin::Relay {
+                router,
+                code,
+                host: (name, os),
+            } => (
+                router.register(session_id),
+                Scope::Relay(*code),
+                (name.as_str(), os.as_str()),
+            ),
             Origin::Lan { config, binding } => (
                 crate::lanes::Registration::lan(conn, session_id),
                 Scope::Lan(binding),
-                Some(config.as_ref()),
+                (config.name.as_str(), config.os.as_str()),
             ),
         };
         // 握手的回答写进本端的控制通道；控制端要等收到回答才开它的，用到时再等
@@ -433,10 +440,10 @@ impl HostStreams {
             handshake_stream(conn, &mut inbox.control),
             scope,
             gate,
-            local,
+            Some(host),
         )
         .await?;
-        if local.is_some() {
+        if lan {
             crate::lan::admitted(conn);
         }
         let admitted = Admitted {
@@ -482,7 +489,7 @@ impl HostStreams {
             .unzip();
         let (audio_tx, audio_rx) = mpsc::channel(audio_queue);
         // 两条路：直连通了由直连任务接上，画面、声音走哪条也由它决定（没有直连时一直是中转）
-        let paths = Paths::primary_path(conn.clone(), local.is_some());
+        let paths = Paths::primary_path(conn.clone(), lan);
         let writer = OwnedTask(tokio::spawn(write_all(Writers {
             session_id,
             paths: paths.clone(),
@@ -531,7 +538,7 @@ impl HostStreams {
         let direct = inc
             .direct
             .as_ref()
-            .filter(|_| local.is_none() && !action_only && policy != RoutePolicy::RelayOnly)
+            .filter(|_| !lan && !action_only && policy != RoutePolicy::RelayOnly)
             .map(|link| {
                 OwnedTask(tokio::spawn(direct::host::run(direct::host::Session {
                     policy,

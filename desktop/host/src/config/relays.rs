@@ -11,7 +11,8 @@ use super::edit;
 #[serde(deny_unknown_fields)]
 pub struct ServerChoice {
     pub server: String,
-    /// Canonical SHA-256 pin, or empty for trust on first use.
+    /// Canonical SHA-256 pin, or empty for trust on first use. The relay's
+    /// access password follows as `#password`; [`Self::pin`] leaves it out.
     pub fingerprint: String,
 }
 
@@ -28,6 +29,13 @@ impl ServerChoice {
             server: relay.server,
             fingerprint: relay.fingerprint,
         })
+    }
+
+    /// The certificate pin alone, for display and trust records.
+    pub fn pin(&self) -> &str {
+        self.fingerprint
+            .split_once('#')
+            .map_or(&self.fingerprint, |(pin, _)| pin)
     }
 
     pub(super) fn check(&self) -> Result<()> {
@@ -169,7 +177,7 @@ fn apply(doc: &mut DocumentMut, change: &RelayChange) -> Result<()> {
             if old.choice.fingerprint != new.choice.fingerprint {
                 // Clearing an explicit pin must not silently reset trust.
                 if new.choice.fingerprint.is_empty() {
-                    table["tofu"] = value(old.choice.fingerprint);
+                    table["tofu"] = value(old.choice.pin());
                 } else {
                     table.remove("tofu");
                 }

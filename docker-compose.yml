@@ -20,12 +20,25 @@ services:
     container_name: airhand-server
     restart: unless-stopped
     ports:
-      - "4433:4433/udp" # QUIC 只需要 UDP
+      # QUIC 只需要 UDP。只给局域网用时在 .env 里写 AIRHAND_PUBLISH=<本机局域网 IP>:4433，不监听其他地址
+      - "${AIRHAND_PUBLISH:-4433}:4433/udp"
     volumes:
       # TLS 证书、私钥和固定控制码数据库。升级时沿用同一目录。
       - ./data:/data
+    # 只留读写 /data 需要的权限（目录可能属于宿主机的普通用户）；程序文件只读
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    # 防止连接太多时占光宿主机内存。调大 AIRHAND_MAX_CONNS 时一起调大
+    mem_limit: ${AIRHAND_MEM_LIMIT:-1g}
     environment:
       RUST_LOG: info
+      # 接入密码：在本目录的 .env 文件里写 AIRHAND_PASSWORD=...（12 到 128 个字符，不含空格，可用 openssl rand -hex 16 生成）。
+      # 客户端在证书指纹后面写上 #密码。留空时知道地址的人都能用这台服务器中转
+      AIRHAND_PASSWORD: ${AIRHAND_PASSWORD:-}
+      # 整个服务器最多同时几条连接
+      # AIRHAND_MAX_CONNS: "512"
       # 默认 UDP 双栈，系统不支持时回退 IPv4。只监听 IPv4 时取消下一行注释。
       # AIRHAND_LISTEN: "0.0.0.0:4433"
       # 自动生成证书时写入的域名/IP（逗号分隔）
@@ -34,7 +47,7 @@ services:
       AIRHAND_MAX_SESSIONS: "4"
       # 同一个来源（IPv4 地址 / IPv6 的 /64）最多同时几条连接；很多被控端共用一个出口 IP 时调大
       # AIRHAND_MAX_CONNS_PER_IP: "128"
-      # 同一个来源（IPv4 地址 / IPv6 的 /48）10 分钟内最多分配几个新控制码（取回原来的不算）
+      # 同一个来源（IPv4 地址 / IPv6 的 /48）10 分钟内最多分配几个新控制码（取回原来的不算；一天最多是它的 3 倍）
       # AIRHAND_NEW_CODES_PER_IP: "30"
       # 同一个来源（IPv4 地址 / IPv6 的 /64）一分钟内最多向同一台被控端发起几次连接（不低于 AIRHAND_MAX_SESSIONS）
       # AIRHAND_CONNECTS_PER_MINUTE: "6"

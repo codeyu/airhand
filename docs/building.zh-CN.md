@@ -34,6 +34,7 @@ Wayland 被控端走桌面门户时还需要 `sudo apt install pipewire gstreame
 编译前设置环境变量 `AIRHAND_SERVER` 和 `AIRHAND_SERVER_FP`。被控端和控制端各自使用这组默认值：
 
 - 不设置 `AIRHAND_SERVER` 时连接 `127.0.0.1:4433`
+- 桌面版编译时设置 `AIRHAND_SERVER=none`，则不预设中转服务器，只用局域网直连；之后仍可在设置里添加
 - 指纹的格式不对（不是 64 位十六进制，允许用 `:` 或空格分隔）时构建会直接报错
 - 被控端：首次创建 `config.toml` 时启用编译时预设的服务器。之后只注册 `[[relays]]` 中 `enabled = true` 的地址，逐台检查 `fingerprint`，空列表不注册
 - 控制端：新用户资料采用编译时的默认值。`profile.dat` 按用户保存中转列表、快速连接选择和信任记录。**启动时**设置这两个环境变量仅覆盖本次运行的控制端，不会修改本机共享。见[配置文件](usage.zh-CN.md#配置文件)

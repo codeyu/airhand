@@ -468,8 +468,10 @@ impl Remote {
         .detach();
         target.resume = info.resume;
         target.host_key = Some(info.host_key.clone());
-        target.name = info.host_name.clone();
-        target.os.clone_from(&info.host_os);
+        if !info.host_name.is_empty() {
+            target.name.clone_from(&info.host_name);
+            target.os.clone_from(&info.host_os);
+        }
         self.update_title(window);
         self.connection = Some(connection);
         // The prompt uses glass, but video and terminals must not composite

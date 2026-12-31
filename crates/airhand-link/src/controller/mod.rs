@@ -829,14 +829,16 @@ impl ControllerService {
         };
 
         // 在控制通道上做完握手：确认对方的身份、让对方确认本机
-        let link = establish(&live.router, &live.conn, grant.session_id, initiator)
+        let mut link = establish(&live.router, &live.conn, grant.session_id, initiator)
             .await
             .map_err(|e| establish_problem(e, live.conn.close_reason().is_some()))?;
+        // 以被控端在加密的握手里说的为准；旧版本的被控端不说，用服务器告诉的
+        let (host_name, host_os) = link.host.take().unwrap_or((grant.host_name, grant.host_os));
         Ok(Opened {
             link,
             code: airhand_proto::format_code(code),
-            host_name: grant.host_name,
-            host_os: grant.host_os,
+            host_name,
+            host_os,
             resume: Some(grant.resume),
             file_limit: live.file_limit,
             negotiation: Some((live.endpoint, live.punch, grant.observed)),

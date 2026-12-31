@@ -21,7 +21,10 @@ use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use std::time::Instant;
 use tokio::sync::watch;
 
-use super::limits::{FAIL_LIMIT, limiter_key, registration_key};
+use super::limits::{
+    DAILY_CODES, DENY_LIMIT, FAIL_LIMIT, MAX_PENDING, MAX_PENDING_PER_SOURCE, WIDE_FAIL_LIMIT,
+    limiter_key, registration_key,
+};
 use super::registry::MAX_WAITING;
 use super::tokens::{ct_eq, hmac_sha256};
 use super::*;
@@ -64,6 +67,7 @@ fn incoming(
         origin: airhand_link::host::Origin::Relay {
             router: router.clone(),
             code,
+            host: ("PC".into(), "test".into()),
         },
         session_id,
         init,
@@ -205,6 +209,8 @@ async fn revoked_resume_cannot_block_a_fresh_pairing_or_restart_an_automatic_con
     );
     let paired = connect(false, Some(pairing)).await.unwrap();
     assert_eq!(paired.host_key, host_key);
+    // 没带凭证：服务器不说这是谁的电脑，名称来自被控端在加密的握手里说的
+    assert_eq!((&*paired.host_name, &*paired.host_os), ("PC", "test"));
     assert_ne!(paired.resume.unwrap(), stale);
     responder.abort();
 }
@@ -272,6 +278,8 @@ fn secrets_are_signed_for_one_code() {
 
 fn test_config(db: Option<std::path::PathBuf>) -> Config {
     Config {
+        password: None,
+        max_conns: Config::DEFAULT_MAX_CONNS,
         max_sessions_per_host: 8,
         db,
         max_conns_per_ip: Config::DEFAULT_MAX_CONNS_PER_IP,
@@ -405,6 +413,7 @@ async fn the_client_reports_the_servers_signal_version() {
                 version,
                 file_limit: None,
                 observed: None,
+                refused: None,
             },
         )
         .await
@@ -2191,6 +2200,138 @@ async fn clipboard_files_cross_the_relay_both_ways() {
         "{e:?}"
     );
     drop(session);
+}
+
+/// 设置了接入密码：每个角色都要带对的密码，不对的什么也做不了；试错太多次就不再比对
+#[tokio::test]
+async fn every_role_needs_the_access_password() {
+    let (broker, open) = start_cfg(Config {
+        password: Password::new("correct-horse"),
+        ..test_config(None)
+    })
+    .await;
+    let with = |password: Option<&str>| {
+        let mut cfg = open.clone();
+        cfg.password = password.map(|p| Password::new(p).unwrap());
+        cfg
+    };
+    let problem = |r: Result<Signal, Problem>| r.err().expect("the server let the client in");
+    let ip = limiter_key("127.0.0.1".parse().unwrap());
+    for role in [Role::Host, Role::Controller, Role::Observe] {
+        for password in [None, Some("correct-horsf"), Some("correct-horse-")] {
+            let r = connect_signal(&with(password), role, None).await;
+            assert_eq!(problem(r), Problem::AccessDenied, "{role:?} {password:?}");
+        }
+    }
+    // 没带密码的不算猜
+    assert_eq!(broker.denied.count(ip), 6);
+    assert_eq!(broker.stats(), Stats::default());
+
+    let (_host, id) = register(&with(Some("correct-horse")), None).await;
+    let good = with(Some("correct-horse"));
+    let mut ctrl = connect_signal(&good, Role::Controller, None).await.unwrap();
+    assert!(ask(&mut ctrl, 1, id.code, None).await.is_ok());
+
+    for _ in 6..DENY_LIMIT {
+        broker.denied.hit(ip);
+    }
+    let r = connect_signal(&good, Role::Controller, None).await;
+    assert_eq!(problem(r), Problem::RateLimited);
+}
+
+#[tokio::test]
+async fn the_total_number_of_connections_is_capped() {
+    let (broker, cfg) = start_cfg(Config {
+        max_conns: 2,
+        ..test_config(None)
+    })
+    .await;
+    let (host, _) = register(&cfg, None).await;
+    let _ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    assert_eq!(broker.stats().conns, 2);
+    let e = connect_signal(&cfg, Role::Controller, None).await;
+    let e = e.err().expect("the third connection got in");
+    assert!(format!("{e:#}").contains("too many connections"), "{e:#}");
+    host.conn.close(VarInt::from_u32(0), b"");
+    wait_until("a place is free", || broker.stats().conns == 1).await;
+    assert!(connect_signal(&cfg, Role::Controller, None).await.is_ok());
+}
+
+/// 连上之后不说话的连接占不满服务器：每个来源、总数都有上限，过了一半就要求证明源地址
+#[tokio::test]
+async fn unfinished_connections_are_capped() {
+    let (broker, cfg) = start().await;
+    let ip = |n: usize| std::net::IpAddr::from([10, 0, 0, n as u8]);
+    let mut slots: Vec<_> = (0..MAX_PENDING_PER_SOURCE / 2)
+        .map(|_| broker.begin(ip(1)).unwrap())
+        .collect();
+    assert!(broker.crowded(ip(1)) && !broker.crowded(ip(2)));
+    slots.extend((0..MAX_PENDING_PER_SOURCE / 2).map(|_| broker.begin(ip(1)).unwrap()));
+    assert!(broker.begin(ip(1)).is_none());
+    for n in 2.. {
+        let Some(slot) = broker.begin(ip(n)) else {
+            break;
+        };
+        slots.push(slot);
+        slots.extend((1..MAX_PENDING_PER_SOURCE).map_while(|_| broker.begin(ip(n))));
+        // 总数过半：新来的都要先证明源地址（Retry），真的客户端照样连得上
+        if slots.len() == MAX_PENDING / 2 {
+            assert!(broker.crowded(ip(200)));
+            drop(connect_signal(&cfg, Role::Controller, None).await.unwrap());
+            wait_until("the client left", || broker.pending.lock().len() == n).await;
+        }
+    }
+    assert_eq!(slots.len(), MAX_PENDING);
+    assert!(connect_signal(&cfg, Role::Controller, None).await.is_err());
+    drop(slots);
+    assert!(broker.pending.lock().is_empty());
+    assert!(connect_signal(&cfg, Role::Controller, None).await.is_ok());
+}
+
+/// 只说对了控制码的人看不到被控端是谁的电脑；自报的名称里的控制字符到不了对方那里
+#[tokio::test]
+async fn host_names_need_a_resume_token_and_names_are_cleaned() {
+    let (_broker, mut cfg) = start().await;
+    cfg.name = "evil\n2026 INFO \u{202e}name".into();
+    let (mut host, id) = register(&cfg, None).await;
+    let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    let grant = ask(&mut ctrl, 1, id.code, None).await.unwrap();
+    assert_eq!((&*grant.host_name, &*grant.host_os), ("", ""));
+    let grant = ask(&mut ctrl, 2, id.code, Some(grant.resume))
+        .await
+        .unwrap();
+    assert_eq!(
+        (&*grant.host_name, &*grant.host_os),
+        ("evil2026 INFO name", "test")
+    );
+    let ServerMsg::Incoming { peer, .. } = next(&mut host).await else {
+        panic!("expected Incoming");
+    };
+    assert_eq!(peer.name, "evil2026 INFO name");
+}
+
+/// 同一个 /48 里换 /64 不能一直猜；新控制码另外有一天的上限
+#[test]
+fn guesses_and_new_codes_have_wider_limits() {
+    let broker = Broker::new(Config {
+        new_codes_per_ip: 2,
+        ..test_config(None)
+    })
+    .unwrap();
+    let subnet = |n: usize| limiter_key(format!("2001:db8:1:{n:x}::1").parse().unwrap());
+    for n in 0..WIDE_FAIL_LIMIT {
+        assert!(!broker.guessing(subnet(n)));
+        broker.record_failure(subnet(n));
+    }
+    assert!(broker.guessing(subnet(5000)));
+    assert!(!broker.guessing(limiter_key("2001:db8:2::1".parse().unwrap())));
+
+    let source = registration_key("192.0.2.1".parse().unwrap());
+    for _ in 0..2 * DAILY_CODES {
+        assert!(!broker.out_of_codes(source));
+        broker.daily_codes.hit(source);
+    }
+    assert!(broker.out_of_codes(source));
 }
 
 /// 新分配的控制码按来源限量；取回自己原来的控制码不算

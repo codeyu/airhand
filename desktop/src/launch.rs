@@ -306,8 +306,11 @@ pub fn remember_device(
     let mut updated = find_device(list, &device.server, &device.code)
         .unwrap_or(device)
         .clone();
-    updated.name.clone_from(&info.host_name);
-    updated.os.clone_from(&info.host_os);
+    // Blank when an older host was reached without a resume token.
+    if !info.host_name.is_empty() {
+        updated.name.clone_from(&info.host_name);
+        updated.os.clone_from(&info.host_os);
+    }
     updated.resume = info.resume;
     updated.host_key = Some(info.host_key.clone());
     updated.last_used = now;

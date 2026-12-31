@@ -773,7 +773,9 @@ impl Initiator {
         debug!(?pattern, version, safety = %secured.safety, "end-to-end handshake done");
         Ok(Initiated {
             secured,
-            host: verdict.host,
+            host: verdict
+                .host
+                .filter(|(name, os)| name.len() <= 256 && os.len() <= 256),
             opener,
             sealer,
         })
@@ -881,7 +883,7 @@ pub(crate) async fn respond_for<W, R, F>(
     recv: F,
     scope: Scope<'_>,
     gate: &dyn Gate,
-    local: Option<&crate::LinkConfig>,
+    local: Option<(&str, &str)>,
 ) -> Result<(Responded, Option<R>)>
 where
     W: AsyncWrite + Unpin,
@@ -1038,10 +1040,10 @@ where
     let verdict = HostVerdict {
         version: SESSION_VERSION,
         refused,
-        host: local.filter(|_| refused.is_none()).map(|cfg| {
+        host: local.filter(|_| refused.is_none()).map(|(name, os)| {
             (
-                cfg.name.chars().take(64).collect(),
-                cfg.os.chars().take(64).collect(),
+                name.chars().take(64).collect(),
+                os.chars().take(64).collect(),
             )
         }),
     };

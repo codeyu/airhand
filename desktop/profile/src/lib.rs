@@ -23,7 +23,7 @@ use std::env;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use airhand_link::net::{format_fingerprint, parse_fingerprint};
+use airhand_link::net::{format_fingerprint, parse_access};
 use airhand_link::secure::Identity;
 use airhand_link::{LinkConfig, lan};
 use airhand_proto::handshake::RoutePolicy;
@@ -36,10 +36,18 @@ use storage::{State, Store};
 pub const MAX_RELAYS: usize = 16;
 
 /// One build-time relay for a fresh host and a fresh controller profile.
-pub const DEFAULT_SERVER: &str = match option_env!("AIRHAND_SERVER") {
-    Some(value) => value,
-    None => "127.0.0.1:4433",
-};
+/// Empty when built with `AIRHAND_SERVER=none`: both start without any relay.
+pub const DEFAULT_SERVER: &str = built_in_relay(option_env!("AIRHAND_SERVER"));
+
+/// Windows shells delete a variable that is set to an empty string, so "no
+/// relay" has a name of its own. An empty value means the same.
+const fn built_in_relay(value: Option<&'static str>) -> &'static str {
+    match value {
+        Some(value) if matches!(value.as_bytes(), b"none") => "",
+        Some(value) => value,
+        None => "127.0.0.1:4433",
+    }
+}
 /// Empty means trust on first use; host and controller remember pins separately.
 pub const DEFAULT_SERVER_FP: &str = match option_env!("AIRHAND_SERVER_FP") {
     Some(value) => value,
@@ -385,11 +393,13 @@ fn validate_saved_devices(list: &[Device]) -> Result<()> {
     Ok(())
 }
 
-/// Canonical explicit relay pin, or an empty string for trust on first use.
+/// Canonical explicit relay pin (`pin#password` if the relay has an access
+/// password), or an empty string for trust on first use.
 fn pin(text: &str) -> Result<String> {
     ensure!(text.len() <= 512, "relay fingerprint is too long");
-    match parse_fingerprint(text)? {
-        Some(fp) => Ok(format_fingerprint(&fp)),
+    let access = parse_access(text)?;
+    match access.pin {
+        Some(_) => Ok(access.canonical()),
         None if text.trim().is_empty() => Ok(String::new()),
         None => Err(anyhow!("invalid relay fingerprint")),
     }

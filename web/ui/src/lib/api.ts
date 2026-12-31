@@ -104,6 +104,8 @@ type ProblemDetail =
   // 与中转服务器的连接
   | { kind: "serverUnreachable"; detail: string }
   | { kind: "certMismatch" }
+  /** 服务器要求接入密码，网页服务没有配置或者不对 */
+  | { kind: "accessDenied" }
   | { kind: "incompatible"; server: number; client: number }
   | { kind: "serverLost"; detail: string }
   // 连接被控端

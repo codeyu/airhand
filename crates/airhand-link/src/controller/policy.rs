@@ -279,6 +279,7 @@ mod tests {
         }
         for problem in [
             Problem::CertMismatch,
+            Problem::AccessDenied,
             Problem::Incompatible {
                 server: 1,
                 client: 2,

@@ -28,6 +28,8 @@ pub enum Problem {
     ServerUnreachable { detail: String },
     /// 服务器证书与编译进程序的指纹不一致（可能是中间人攻击，或者服务器换了证书）
     CertMismatch,
+    /// 服务器要求接入密码，本机没有配置或者不对。改好设置之前重试没有用
+    AccessDenied,
     /// 与服务器的协议版本不一致（由双方版本号判断该更新哪一方）
     Incompatible { server: u16, client: u16 },
     /// 与服务器的连接断开了，或者连上之后出错
@@ -107,9 +109,9 @@ impl Problem {
         }
     }
 
-    /// 重试也不会好的问题（版本不一致），应该放慢重连
+    /// 重试也不会好的问题（版本不一致、接入密码不对），应该放慢重连
     pub fn is_fatal(&self) -> bool {
-        matches!(self, Problem::Incompatible { .. })
+        matches!(self, Problem::Incompatible { .. } | Problem::AccessDenied)
     }
 
     /// 对方有意结束的会话，要用户来决定的问题（身份变了、要配对码……），
@@ -141,6 +143,7 @@ impl fmt::Display for Problem {
             Problem::CertMismatch => {
                 f.write_str("the server certificate doesn't match the pinned fingerprint")
             }
+            Problem::AccessDenied => f.write_str("the server requires a valid access password"),
             Problem::Incompatible { server, client } => {
                 write!(
                     f,
@@ -228,6 +231,7 @@ mod tests {
     fn json_shape() {
         let v = |p: &Problem| serde_json::to_value(p).unwrap();
         assert_eq!(v(&Problem::CertMismatch), json!({ "kind": "certMismatch" }));
+        assert_eq!(v(&Problem::AccessDenied), json!({ "kind": "accessDenied" }));
         assert_eq!(
             v(&Problem::Incompatible {
                 server: 3,

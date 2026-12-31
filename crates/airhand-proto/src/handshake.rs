@@ -352,8 +352,9 @@ pub struct HostVerdict {
     /// `None` 表示接受；拒绝时给出原因。
     #[n(1)]
     pub refused: Option<Refusal>,
-    /// No broker supplies these on LAN. Only disclose them after admission,
-    /// inside the authenticated verdict, not in a discovery/hello packet.
+    /// Host name and OS. Only disclose them after admission, inside the
+    /// authenticated verdict, never to the broker's strangers or in a
+    /// discovery/hello packet. Required on LAN; older relay hosts omit it.
     #[n(2)]
     pub host: Option<(String, String)>,
 }

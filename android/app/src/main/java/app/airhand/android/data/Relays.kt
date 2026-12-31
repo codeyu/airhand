@@ -7,12 +7,14 @@ import org.json.JSONObject
 /** 地址决定连接、证书、设备和共享凭证的归属。选中哪一项只影响控制端。 */
 data class Relay(
     val server: String,
+    /** 服务器有接入密码时是 `指纹#密码`；显示和比对证书用 [pin]。 */
     val fingerprint: String = "",
     val name: String = "",
     val remembered: String? = null,
     val share: Boolean = false,
 ) {
     val label get() = name.ifBlank { server }
+    val pin get() = fingerprint.substringBefore('#')
     internal val trusted get() = fingerprint.isNotEmpty() || remembered != null
 
     fun trustJson(): Any = if (fingerprint.isBlank() && remembered != null) {
@@ -111,7 +113,17 @@ data class Relay(
                 parts.take(start).joinToString(":") + "::" + parts.drop(start + longest).joinToString(":") + suffix
         }
 
+        /** `指纹` 或 `指纹#密码`，规则与 airhand_link::net::parse_access 相同。密码区分大小写，不能没有指纹。 */
         fun normalizeFp(value: String): String? {
+            val at = value.indexOf('#')
+            if (at < 0) return normalizePin(value)
+            val pin = normalizePin(value.substring(0, at))?.ifEmpty { null } ?: return null
+            val password = value.substring(at + 1).trim()
+            return "$pin#$password".takeIf { password.length in 12..128 && password.all { c -> c in '!'..'~' } }
+        }
+
+        /** 只有证书指纹，不接受密码（首次连接时记住的证书）。 */
+        fun normalizePin(value: String): String? {
             if (value.length > 512) return null
             if (value.isBlank()) return ""
             val hex = value.filterNot { it == ':' || it.isWhitespace() }.lowercase()
@@ -128,7 +140,7 @@ data class Relay(
                 val fp = normalizeFp(o.opt("fingerprint") as? String ?: continue) ?: continue
                 // 损坏的信任记录不能当成“尚未连接过”。
                 val learned = if (!o.has("remembered")) null else
-                    normalizeFp(o.opt("remembered") as? String ?: continue)?.ifEmpty { null } ?: continue
+                    normalizePin(o.opt("remembered") as? String ?: continue)?.ifEmpty { null } ?: continue
                 if (fp.isNotEmpty() && learned != null) continue
                 val name = o.optString("name").trim()
                 if (name.length > MAX_NAME || name.any(Char::isISOControl)) continue
@@ -157,7 +169,7 @@ fun Settings.withRelay(original: String?, address: String, fp: String, name: Str
     // 新地址总要重新同意共享。清空手填指纹不等于忘记已确认的证书。
     val same = old?.takeIf { it.server == addr }
     val reset = forget && pin.isEmpty()
-    val learned = if (reset || pin.isNotEmpty()) null else same?.let { it.fingerprint.ifEmpty { it.remembered } }
+    val learned = if (reset || pin.isNotEmpty()) null else same?.let { it.pin.ifEmpty { it.remembered } }
     val entry = Relay(addr, pin, label, learned, share = same?.share == true)
     if (old == null) {
         if (relays.size >= Relay.MAX_RELAYS) return this
@@ -187,6 +199,6 @@ internal fun Settings.withSharing(server: String, enabled: Boolean) =
 fun Settings.withTrust(address: String, fp: String): Settings {
     val old = relay(address) ?: return this
     if (old.fingerprint.isNotBlank() || old.remembered != null) return this
-    val learned = Relay.normalizeFp(fp)?.ifEmpty { null } ?: return this
+    val learned = Relay.normalizePin(fp)?.ifEmpty { null } ?: return this
     return copy(relays = relays.map { if (it.server == address) it.copy(remembered = learned) else it })
 }

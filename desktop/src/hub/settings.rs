@@ -75,12 +75,20 @@ fn certificate(pin: &str) -> String {
         )
         .into();
     }
+    // Never show the access password in confirmations or the relay list.
+    let (pin, protected) = pin.split_once('#').map_or((pin, false), |(p, _)| (p, true));
     // Keep the full SHA-256 visible in narrow forms and native prompts.
-    pin.as_bytes()
+    let shown = pin
+        .as_bytes()
         .chunks(8)
         .map(String::from_utf8_lossy)
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    if protected {
+        format!("{shown} · {}", tr("已设置接入密码", "access password set"))
+    } else {
+        shown
+    }
 }
 
 impl Hub {

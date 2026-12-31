@@ -117,8 +117,8 @@ enum L {
         "server_forget_warning": "忘掉证书会删除这台服务器的本机控制码和配对记录。请先核实服务器的新证书。",
         "server_address_invalid": "格式应为 地址:端口", "server_fingerprint": "证书指纹", "fingerprint_none": "未设置：第一次连接时记住服务器的证书",
         "fingerprint_learned": "已记住验证过的证书（%@）",
-        "fingerprint_hint": "服务器日志里打印的 SHA-256 指纹（64 位十六进制，可以带冒号）。留空则第一次连接时记住服务器的证书",
-        "fingerprint_invalid": "指纹应为 64 位十六进制数字", "settings_this_device": "本机", "device_name": "设备名称",
+        "fingerprint_hint": "服务器日志里打印的 SHA-256 指纹（64 位十六进制，可以带冒号）。服务器有接入密码时填“指纹#密码”。留空则第一次连接时记住服务器的证书",
+        "fingerprint_invalid": "指纹应为 64 位十六进制数字，后面可以加 # 和 12 到 128 个字符的密码（不含空格）", "settings_this_device": "本机", "device_name": "设备名称",
         "device_name_hint": "连接时对方看到的名字",
         "device_name_in_use": "请先停止共享并断开远程会话，再修改设备名称。",
         "devices_unsaved": "设备列表未保存，重启可能恢复已删除的设备。请检查存储空间，正在自动重试。",
@@ -312,6 +312,7 @@ enum L {
         // 问题
         "problem_server_unreachable": "无法连接服务器：%@",
         "problem_cert_mismatch": "服务器证书与设置里的指纹（或第一次连接时记住的证书）不一致，连接可能被人拦截。确认服务器更换了证书后，请在设置里填写新指纹。",
+        "problem_access_denied": "服务器需要接入密码。请在设置里的证书指纹后面加上 #密码。",
         "problem_incompatible_update_app": "与服务器版本不兼容：服务器较新，请更新 Airhand",
         "problem_incompatible_update_server": "与服务器版本不兼容：服务器较旧，请更新服务器",
         "problem_server_lost": "与服务器的连接已断开：%@", "problem_not_connected": "尚未连接到服务器，请稍候重试",
@@ -453,8 +454,8 @@ enum L {
         "server_forget_warning": "Forgetting the certificate deletes this server’s sharing codes and pairings. Verify the new certificate first.",
         "server_address_invalid": "Use the form host:port", "server_fingerprint": "Certificate fingerprint", "fingerprint_none": "Not set: the certificate is remembered on first connection",
         "fingerprint_learned": "Remembered verified certificate (%@)",
-        "fingerprint_hint": "The SHA-256 fingerprint printed in the server log (64 hex digits, colons allowed). Leave empty to remember the certificate on first connection",
-        "fingerprint_invalid": "The fingerprint should be 64 hexadecimal digits", "settings_this_device": "This device", "device_name": "Device name",
+        "fingerprint_hint": "The SHA-256 fingerprint printed in the server log (64 hex digits, colons allowed). If the server has an access password, enter fingerprint#password. Leave empty to remember the certificate on first connection",
+        "fingerprint_invalid": "The fingerprint should be 64 hexadecimal digits, optionally followed by # and a password of 12 to 128 characters without spaces", "settings_this_device": "This device", "device_name": "Device name",
         "device_name_hint": "The name others see when you connect",
         "device_name_in_use": "Stop sharing and close remote sessions before renaming this device.",
         "devices_unsaved": "Device list not saved. Restarting may restore removed devices. Check storage space. Retrying automatically.",
@@ -639,6 +640,7 @@ enum L {
         "notice_windows_to_go": "The remote computer's Windows is marked as Windows To Go, so Windows won't let apps use the graphics card to encode: the picture is software-encoded, with a low frame rate. If it doesn't boot from a USB drive (setup tools and cloned systems often leave this mark), set PortableOperatingSystem under HKLM\\SYSTEM\\CurrentControlSet\\Control to 0 in its registry, then restart it",
         "problem_server_unreachable": "Can't reach the server: %@",
         "problem_cert_mismatch": "The certificate differs from the saved or remembered fingerprint. The connection may be intercepted. If you have confirmed the server changed certificates, enter the new fingerprint in Settings.",
+        "problem_access_denied": "The server requires an access password. In Settings, add #password after the certificate fingerprint.",
         "problem_incompatible_update_app": "Incompatible with the server: the server is newer, please update Airhand",
         "problem_incompatible_update_server": "Incompatible with the server: the server is older, please update it",
         "problem_server_lost": "Lost the connection to the server: %@", "problem_not_connected": "Not connected to the server yet, try again shortly",
@@ -701,6 +703,7 @@ enum Messages {
         switch p.kind {
         case "serverUnreachable": return L.t("problem_server_unreachable", d)
         case "certMismatch": return L.t("problem_cert_mismatch")
+        case "accessDenied": return L.t("problem_access_denied")
         case "incompatible":
             return (p.server ?? 0) > (p.client ?? 0) ? L.t("problem_incompatible_update_app") : L.t("problem_incompatible_update_server")
         case "serverLost": return L.t("problem_server_lost", d)

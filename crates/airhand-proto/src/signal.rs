@@ -8,6 +8,11 @@
 //! 不一致时客户端按服务器报出的版本提示更新哪一端，服务器不再读后续消息。
 //! 客户端可以把第一条信令消息拼在 Hello 后面（例如注册），省一次往返。
 //!
+//! # 接入密码
+//!
+//! 服务器可以要求密码（[`ClientHello::password`]），所有角色都要带。不对时回答 [`HelloRefusal::Password`] 并断开。
+//! 密码在 TLS 里传输；客户端只发给指纹已经固定的服务器（见 `airhand_link::net::parse_access`），首次信任时不发。
+//!
 //! 握手之后的消息（[`ClientMsg`] / [`ServerMsg`]）是带编号的 CBOR，不认识的跳过（见 [`crate::framing`]）。
 //!
 //! # 发起会话
@@ -83,6 +88,34 @@ use crate::{Role, SIGNAL_VERSION};
 
 // ───────────────────────────── 版本握手 ─────────────────────────────
 
+/// 中转服务器的接入密码（见模块说明的“接入密码”）。`Debug` 不显示内容，不会随消息记进日志。
+#[derive(Encode, Decode, Clone, PartialEq, Eq)]
+#[cbor(transparent)]
+pub struct Password(#[n(0)] String);
+
+impl Password {
+    /// 至少这么长：服务器限制每个来源猜几次，但挡不住很多来源一起猜，还要靠长度
+    pub const MIN: usize = 12;
+    pub const MAX: usize = 128;
+
+    /// 可见的 ASCII 字符（没有空白），[`Self::MIN`] 到 [`Self::MAX`] 个；否则为 `None`
+    pub fn new(text: &str) -> Option<Self> {
+        ((Self::MIN..=Self::MAX).contains(&text.len())
+            && text.bytes().all(|b| b.is_ascii_graphic()))
+        .then(|| Self(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Password {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Password(..)")
+    }
+}
+
 /// 客户端的第一条消息；`name` 为空表示不知道本机名称。
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
 pub struct ClientHello {
@@ -94,6 +127,9 @@ pub struct ClientHello {
     pub name: String,
     #[n(3)]
     pub os: String,
+    /// 没有配置时不上线，和没有这个字段的客户端发的一样
+    #[n(4)]
+    pub password: Option<Password>,
 }
 
 impl ClientHello {
@@ -103,7 +139,13 @@ impl ClientHello {
             role,
             name,
             os,
+            password: None,
         }
+    }
+
+    pub fn with_password(mut self, password: Option<Password>) -> Self {
+        self.password = password;
+        self
     }
 }
 
@@ -118,6 +160,21 @@ pub struct ServerHello {
     /// 仅回答 Role::Observe：这个 QUIC 连接自己的来源地址。
     #[n(2)]
     pub observed: Option<SocketAddr>,
+    /// 服务器不让这个客户端用：不再读后续消息，随后断开。
+    #[n(3)]
+    pub refused: Option<HelloRefusal>,
+}
+
+open_enum! {
+    /// 服务器为什么在版本握手时拒绝
+    pub enum HelloRefusal {
+        /// 服务器设置了接入密码，客户端没带或者不对
+        Password = 0 => "password",
+        /// 服务器的连接数已满
+        Full = 1 => "full",
+        /// 这个来源试错密码太多次，暂时不再比对
+        Limited = 2 => "limited",
+    }
 }
 
 impl ServerHello {
@@ -126,6 +183,7 @@ impl ServerHello {
             version: SIGNAL_VERSION,
             file_limit,
             observed: None,
+            refused: None,
         }
     }
 }
@@ -322,6 +380,8 @@ pub struct Peer {
 pub struct SessionGrant {
     #[n(0)]
     pub session_id: u64,
+    /// 只告诉带着有效重连凭证的控制端，其余为空：猜中控制码的人不该看到。
+    /// 控制端以端到端握手里的为准（[`crate::handshake::HostVerdict::host`]）
     #[n(1)]
     pub host_name: String,
     #[n(2)]

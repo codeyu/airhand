@@ -85,6 +85,23 @@ class RelaysTest {
         assertEquals(old, removed.withTrust("[::1]:4433", b))
     }
 
+    @Test fun accessPasswordsStayOutOfTrustRecords() {
+        val secret = "Correct-Horse#1"
+        val old = Settings(relays = Relay.seed(home, ""))
+        val saved = old.withRelay(home, home, " ${List(32) { "AB" }.joinToString(":")} # $secret ")
+        assertEquals("$a#$secret", saved.selectedRelay.fingerprint)
+        assertEquals(a, saved.selectedRelay.pin)
+        assertEquals(saved, Settings.parse(saved.toJson()))
+        assertTrue(old.selectedRelay.needsRestart(saved.selectedRelay))
+        // 清空之后只记住证书，不留下密码
+        assertEquals(a, saved.withRelay(home, home, "").selectedRelay.remembered)
+        for (bad in listOf("#$secret", "$a#", "$a#short", "$a#with a space", "$a#${"x".repeat(129)}", "ab#$secret")) {
+            assertNull(bad, Relay.normalizeFp(bad))
+        }
+        assertNull(Relay.normalizePin("$a#$secret"))
+        assertEquals(old, old.withTrust(home, "$a#$secret"))
+    }
+
     @Test fun canonicalFormsMatchDesktopWithoutResolvingHostnames() {
         for ((input, expected) in mapOf(
             " Relay.Example.:04433 " to "relay.example:4433",

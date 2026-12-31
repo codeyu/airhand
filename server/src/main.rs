@@ -7,11 +7,14 @@
 //! * `AIRHAND_KEY`           私钥路径，默认数据目录里的 `key.pem`（两者都不存在时自动生成）
 //! * `AIRHAND_DB`            SQLite 数据库（固定控制码的绑定表、作废了的控制码，见 [`codes`]），默认数据目录里的 `airhand.db`，不跟随证书路径
 //! * `AIRHAND_CERT_NAMES`    自动生成证书时的 SAN，逗号分隔，默认 `airhand,localhost`
+//! * `AIRHAND_PASSWORD`      接入密码（12 到 128 个可见 ASCII 字符，没有空白）。所有客户端都要在证书指纹后面写上 `#密码`；
+//!   不设置时知道地址的人都能用这台服务器中转
+//! * `AIRHAND_MAX_CONNS`     整个服务器最多同时有几条连接，默认 512
 //! * `AIRHAND_MAX_SESSIONS`  每台被控端最多同时被几个控制端连接，默认 4
 //! * `AIRHAND_MAX_CONNS_PER_IP` 同一个来源（IPv4 地址 / IPv6 的 /64）最多同时有几条连接，默认 128
 //!   （网页控制台每个标签页一条；公司出口 IP 后面可能有很多台被控端）
 //! * `AIRHAND_NEW_CODES_PER_IP` 同一个来源（IPv4 地址 / IPv6 的 /48）10 分钟内最多分配几个新控制码，默认 30
-//!   （取回原来的控制码不算）
+//!   （取回原来的控制码不算；一天内最多是它的 3 倍）
 //! * `AIRHAND_CONNECTS_PER_MINUTE` 同一个来源（IPv4 地址 / IPv6 的 /64）一分钟内最多向同一台被控端发起几个会话，默认 6
 //!   （不低于 `AIRHAND_MAX_SESSIONS`；带重连凭证的也算）
 //! * `AIRHAND_MAX_FILE_SIZE` 剪贴板传文件时一次粘贴经中转最多传多少，默认 `50MiB`（可以写 `512KiB`、`2GiB`、字节数；
@@ -28,7 +31,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use airhand_paths::{Service, write_new};
-use airhand_proto::ALPN;
+use airhand_proto::signal::Password;
+use airhand_proto::{ALPN, MAX_SIGNAL_MSG};
 use anyhow::{Context, Result, ensure};
 use quinn::crypto::rustls::QuicServerConfig;
 use quinn::{Endpoint, EndpointConfig, ServerConfig, TransportConfig, VarInt};
@@ -141,26 +145,43 @@ fn relay_files(root: &Path, [cert, key, db]: [Option<PathBuf>; 3]) -> Result<[Pa
 /// 这里的值兜底那些不发保活的连接。
 pub fn transport_config() -> TransportConfig {
     let mut t = TransportConfig::default();
-    // 双向流只有信令流；会话的通道是单向流，控制和大块通道每端各一条，
-    // 画面每帧一条（每个会话每端同时开着的不超过 MAX_FRAME_STREAMS 条）
+    // 双向流只有信令流。会话的通道是单向流，通过版本握手之后才能开（见 [`open_windows`]）
     t.max_concurrent_bidi_streams(VarInt::from_u32(1));
-    t.max_concurrent_uni_streams(VarInt::from_u32(1024));
+    t.max_concurrent_uni_streams(VarInt::from_u32(0));
     t.max_idle_timeout(Some(Duration::from_secs(20).try_into().unwrap()));
     t.keep_alive_interval(Some(Duration::from_secs(4)));
     // 服务器只转发：收到就转出去，窗口只要盖住一段链路的带宽时延积（100 Mbps × 300 ms ≈ 3.75 MB）。
     // 窗口就是服务器肯替一条连接缓存多少：不读数据的一方（或者故意这样做的攻击者）最多让服务器缓存
-    // 接收 16 MiB + 发送 16 MiB，而不是几百 MiB。在途的画面由应用层 ACK 控制，不靠这里的窗口：
+    // 接收 16 MiB + 发送 16 MiB，而不是几百 MiB。还没通过版本握手的连接只够发一条信令，通过之后才放大到这么多
+    // （[`open_windows`]）。在途的画面由应用层 ACK 控制，不靠这里的窗口：
     // 每个会话最多 码率 × (RTT + 50 ms)、不超过 4 MiB（airhand_link::flow），画面占不满发送窗口，
     // 同一连接上的 Bye 还写得进去
     t.stream_receive_window(VarInt::from_u32(4 * 1024 * 1024));
-    t.receive_window(VarInt::from_u32(16 * 1024 * 1024));
-    t.send_window(16 * 1024 * 1024);
+    t.receive_window(VarInt::from_u32(2 * MAX_SIGNAL_MSG as u32));
+    t.send_window(2 * MAX_SIGNAL_MSG as u64);
     // 多会话共享一条连接。限制声音及控制数据报的缓存，满时优先发新包。
     t.datagram_receive_buffer_size(Some(256 * 1024));
     t.datagram_send_buffer_size(256 * 1024);
     // BBR：在有随机丢包的网络（Wi-Fi/跨境）上比 Cubic 更能维持吞吐，且排队延迟更低
     t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
     t
+}
+
+/// 所有连接的窗口加起来大致不超过这么多（接收、发送各算各的），连接多了每条分到的变小
+const WINDOW_BUDGET: usize = 512 << 20;
+
+/// 连接通过了版本握手：放大流控窗口，允许开会话的通道。`conns` 是现在一共有几条连接
+pub fn open_windows(conn: &quinn::Connection, conns: usize) {
+    let window = connection_window(conns);
+    conn.set_receive_window(VarInt::from_u32(window));
+    conn.set_send_window(window.into());
+    // 控制和大块通道每端各一条，画面每帧一条（每个会话每端同时开着的不超过 MAX_FRAME_STREAMS 条）
+    conn.set_max_concurrent_uni_streams(VarInt::from_u32(1024));
+}
+
+/// 不低于 2 MiB：往返 100 ms 时还有 160 Mbps
+fn connection_window(conns: usize) -> u32 {
+    (WINDOW_BUDGET / conns.max(1)).clamp(2 << 20, 16 << 20) as u32
 }
 
 pub fn server_config(
@@ -221,6 +242,8 @@ async fn main() -> Result<()> {
             .unwrap_or(default)
             .max(1)
     };
+    let password = access_password(std::env::var_os("AIRHAND_PASSWORD"))?;
+    let max_conns = number("AIRHAND_MAX_CONNS", broker::Config::DEFAULT_MAX_CONNS);
     let max_conns_per_ip = number(
         "AIRHAND_MAX_CONNS_PER_IP",
         broker::Config::DEFAULT_MAX_CONNS_PER_IP,
@@ -260,6 +283,15 @@ async fn main() -> Result<()> {
     )
     .with_context(|| format!("can't listen on {listen}"))?;
     info!("Airhand server started on udp://{listen}, up to {max_sessions} sessions per host");
+    if password.is_some() {
+        info!(
+            "access password required: clients enter <fingerprint>#<password> as the fingerprint"
+        );
+    } else {
+        tracing::warn!(
+            "no access password: anyone who can reach this address can relay through this server (set AIRHAND_PASSWORD)"
+        );
+    }
     match file_limit {
         None => info!("clipboard files: no limit on what the relay carries"),
         Some(0) => info!("clipboard files: not relayed (direct connections only)"),
@@ -271,6 +303,8 @@ async fn main() -> Result<()> {
 
     prepare_database(&db_path)?;
     let broker = broker::Broker::new(broker::Config {
+        password,
+        max_conns,
         max_sessions_per_host: max_sessions,
         db: Some(db_path),
         max_conns_per_ip,
@@ -288,8 +322,9 @@ async fn main() -> Result<()> {
                 tick.tick().await;
                 let st = broker.stats();
                 info!(
-                    "status: {} host(s) online, {} session(s) ({} still starting), {} fixed control code(s), \
+                    "status: {} connection(s), {} host(s) online, {} session(s) ({} still starting), {} fixed control code(s), \
                      {} retired control code(s), {} of clipboard files relayed since startup",
+                    st.conns,
                     st.hosts,
                     st.sessions,
                     st.starting,
@@ -297,6 +332,12 @@ async fn main() -> Result<()> {
                     st.retired,
                     format_size(broker.relayed_file_bytes())
                 );
+                let quiet = broker.take_unlogged();
+                if quiet > 0 {
+                    tracing::warn!(
+                        "{quiet} log line(s) about clients were left out: too many at once"
+                    );
+                }
             }
         });
     }
@@ -319,6 +360,24 @@ async fn main() -> Result<()> {
     let _ = tokio::time::timeout(Duration::from_secs(3), endpoint.wait_idle()).await;
     broker.flush_bindings().await;
     Ok(())
+}
+
+/// 空的算没设置。写错了就不启动，不能悄悄变成谁都能用；错误里不带内容
+fn access_password(value: Option<std::ffi::OsString>) -> Result<Option<Password>> {
+    let Some(value) = value.filter(|v| !v.to_string_lossy().trim().is_empty()) else {
+        return Ok(None);
+    };
+    value
+        .to_str()
+        .and_then(|v| Password::new(v.trim()))
+        .map(Some)
+        .with_context(|| {
+            format!(
+                "AIRHAND_PASSWORD must be {} to {} visible ASCII characters without spaces",
+                Password::MIN,
+                Password::MAX
+            )
+        })
 }
 
 /// 解析大小：字节数，或者带单位（`KiB` / `MiB` / `GiB`，`K` / `KB` / `M` / `MB` / `G` / `GB` 也按 1024 算，不分大小写）。
@@ -436,6 +495,29 @@ mod tests {
         assert!(bind_relay("not an address", 0).is_err());
         let socket = bind_relay("", 0).unwrap();
         assert!(socket.local_addr().unwrap().ip().is_unspecified());
+    }
+
+    #[test]
+    fn a_bad_access_password_stops_the_server_without_showing_it() {
+        let parse = |s: &str| access_password(Some(s.into()));
+        assert_eq!(access_password(None).unwrap(), None);
+        assert_eq!(parse("  ").unwrap(), None);
+        assert_eq!(
+            parse(" correct-horse\n").unwrap(),
+            Password::new("correct-horse")
+        );
+        for bad in ["hunter2", "has a space here", "密码密码密码密码密码"] {
+            let e = format!("{:#}", parse(bad).unwrap_err());
+            assert!(!e.contains(bad), "{e}");
+        }
+    }
+
+    #[test]
+    fn windows_shrink_as_connections_grow() {
+        assert_eq!(connection_window(0), 16 << 20);
+        assert_eq!(connection_window(32), 16 << 20);
+        assert_eq!(connection_window(128), 4 << 20);
+        assert_eq!(connection_window(100_000), 2 << 20);
     }
 
     #[test]

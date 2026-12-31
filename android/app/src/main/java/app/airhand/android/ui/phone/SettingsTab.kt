@@ -259,7 +259,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                         val detail = listOfNotNull(
                             if (relay.server == s.controllerServer) "${stringResource(R.string.tab_connect)} · ${Messages.server(ctx, server)}" else null,
                             when {
-                                relay.fingerprint.isNotBlank() -> "${stringResource(R.string.server_fingerprint)} · ${relay.fingerprint.take(16)}…"
+                                relay.fingerprint.isNotBlank() -> "${stringResource(R.string.server_fingerprint)} · ${relay.pin.take(16)}…"
                                 relay.remembered != null -> stringResource(R.string.fingerprint_learned, "${relay.remembered.take(16)}…")
                                 else -> stringResource(R.string.fingerprint_none)
                             },
@@ -645,7 +645,7 @@ internal fun ServerDialog(settings: Settings, original: String?, tv: Boolean = f
     val addressError = settings.serverAddressError(original, address)
     val sameAddress = old != null && Relay.canonicalAddress(address) == original
     val pin = Relay.normalizeFp(fp)
-    val remembered = old?.remembered ?: old?.fingerprint?.takeIf { it.isNotEmpty() }
+    val remembered = old?.remembered ?: old?.pin?.takeIf { it.isNotEmpty() }
     val canForget = sameAddress && pin == "" && remembered != null
     val inUse = old != null && (app.serverInUse(old.server) || host.hosting(old))
     val onlyRename = old != null && name.trim() != old.name && sameAddress && pin == old.fingerprint && !(canForget && forget)

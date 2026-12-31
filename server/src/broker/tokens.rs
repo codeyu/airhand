@@ -6,7 +6,7 @@
 //!
 //! 比较一律用常数时间（[`ct_eq`]）：不能靠测量回答的快慢逐字节猜出来。
 
-use airhand_proto::signal::ResumeToken;
+use airhand_proto::signal::{Password, ResumeToken};
 use sha2::{Digest, Sha256};
 
 use super::Broker;
@@ -53,6 +53,12 @@ fn token_auth(code: u32, secret: &[u8; 16]) -> [u8; 8] {
 /// 比较凭证、密钥，用时与内容无关（不能靠测量回答的快慢逐字节猜出来）
 pub(super) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// 比较接入密码。先各自取摘要，用时也不透露长度
+pub(super) fn same_password(a: &Password, b: &Password) -> bool {
+    let digest = |p: &Password| Sha256::digest(p.as_str().as_bytes());
+    ct_eq(&digest(a), &digest(b))
 }
 
 /// HMAC-SHA256（RFC 2104）。密钥 32 字节，短于 SHA-256 的块长，直接补零

@@ -34,6 +34,7 @@ Wayland hosts using the desktop portal also need `sudo apt install pipewire gstr
 Set `AIRHAND_SERVER` and `AIRHAND_SERVER_FP` before compiling. The host and controller use these defaults independently:
 
 - Without `AIRHAND_SERVER` the client connects to `127.0.0.1:4433`
+- Building the desktop app with `AIRHAND_SERVER=none` presets no relay, for LAN-only use. Relays can still be added in Settings
 - A malformed fingerprint (it must be 64 hex digits; `:` and spaces are allowed) fails the build
 - Host: a fresh `config.toml` enables the build-time relay. After that, the host registers only `[[relays]]` entries with `enabled = true`, checking each `fingerprint` independently. An empty list means no registration
 - Controller: new profiles use the build defaults. `profile.dat` stores the relay list, Quick connect selection and trust history per user. Setting the environment variables **at launch** overrides controller settings for that run only, never host registration. See [configuration](usage.md#configuration-file)

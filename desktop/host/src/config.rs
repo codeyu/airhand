@@ -59,7 +59,7 @@ pub use airhand_profile::{DEFAULT_SERVER, DEFAULT_SERVER_FP};
 // 指纹写错了在编译时就报错，而不是等到运行时连不上服务器（规则与 ServerChoice::new 相同）
 const _: () = assert!(
     fingerprint_is_valid(DEFAULT_SERVER_FP),
-    "AIRHAND_SERVER_FP must be the 64 hex digit fingerprint printed in the server log (`:` and spaces are allowed)"
+    "AIRHAND_SERVER_FP must be the 64 hex digit fingerprint printed in the server log (`:` and spaces are allowed), optionally followed by #password (12 to 128 visible ASCII characters)"
 );
 
 const fn fingerprint_is_valid(s: &str) -> bool {
@@ -70,6 +70,9 @@ const fn fingerprint_is_valid(s: &str) -> bool {
     let (mut i, mut digits) = (0, 0);
     let mut blank = true;
     while i < b.len() {
+        if b[i] == b'#' {
+            return digits == 64 && password_is_valid(b, i + 1);
+        }
         blank &= b[i].is_ascii_whitespace();
         if b[i].is_ascii_hexdigit() {
             digits += 1;
@@ -79,6 +82,26 @@ const fn fingerprint_is_valid(s: &str) -> bool {
         i += 1;
     }
     blank || digits == 64
+}
+
+/// `b[from..]`, ignoring surrounding whitespace, is an access password.
+const fn password_is_valid(b: &[u8], mut from: usize) -> bool {
+    use airhand_proto::signal::Password;
+    let mut end = b.len();
+    while from < end && b[from].is_ascii_whitespace() {
+        from += 1;
+    }
+    while from < end && b[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    let len = end - from;
+    while from < end {
+        if !b[from].is_ascii_graphic() {
+            return false;
+        }
+        from += 1;
+    }
+    len >= Password::MIN && len <= Password::MAX
 }
 
 /// 产品版本
@@ -402,6 +425,11 @@ fn header() -> String {
 
 /// Only a new file gets the built-in relay. It has no special role after that.
 fn fresh_document() -> Result<DocumentMut> {
+    seeded_document(DEFAULT_SERVER, DEFAULT_SERVER_FP)
+}
+
+/// An empty `server` means no built-in relay.
+fn seeded_document(server: &str, fingerprint: &str) -> Result<DocumentMut> {
     let mut text = header();
     #[cfg(windows)]
     text.push_str(&tr!(
@@ -409,10 +437,14 @@ fn fresh_document() -> Result<DocumentMut> {
         "\n# Start the host service at boot (per-user install: start the tray at login).\nautostart = true\n"
     ));
     text.push_str(&tr!(
-        "\n# 每个中转地址各有自己的控制码、身份和配对记录。不要直接改地址；添加新条目。没有中转时写 relays = []。\n# fingerprint 是证书的 SHA-256 指纹。留空时首次连接记下 tofu，之后拒绝不同的证书。\n",
-        "\n# Each relay has its own control code, identity and pairings. Add a new entry rather than changing an address. Use relays = [] for none.\n# fingerprint is the SHA-256 certificate pin. If empty, Airhand saves the first certificate as tofu and refuses a different one.\n"
+        "\n# 每个中转地址各有自己的控制码、身份和配对记录。不要直接改地址；添加新条目。没有中转时写 relays = []。\n# fingerprint 是证书的 SHA-256 指纹，服务器有接入密码时写成“指纹#密码”。留空时首次连接记下 tofu，之后拒绝不同的证书。\n",
+        "\n# Each relay has its own control code, identity and pairings. Add a new entry rather than changing an address. Use relays = [] for none.\n# fingerprint is the SHA-256 certificate pin, followed by #password if the relay has an access password. If empty, Airhand saves the first certificate as tofu and refuses a different one.\n"
     ));
-    let choice = ServerChoice::new(DEFAULT_SERVER, DEFAULT_SERVER_FP)?;
+    if server.is_empty() {
+        text.push_str("relays = []\n");
+        return checked_document(&text);
+    }
+    let choice = ServerChoice::new(server, fingerprint)?;
     let server = toml_edit::value(choice.server);
     let fingerprint = toml_edit::value(choice.fingerprint);
     text.push_str(&format!(

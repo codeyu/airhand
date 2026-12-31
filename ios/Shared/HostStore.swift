@@ -28,7 +28,7 @@ struct HostStore {
             var state = HostState(app: app, profiles: profiles, live: live)
             for relay in app.relays {
                 if let fp = state.profiles[relay.server]?.trust {
-                    guard !fp.isEmpty, Relay.normalizeFp(fp) == fp, relay.verified == nil || relay.verified == fp else {
+                    guard !fp.isEmpty, Relay.normalizePin(fp) == fp, relay.verified == nil || relay.verified == fp else {
                         throw CocoaError(.fileReadCorruptFile)
                     }
                 }
@@ -234,7 +234,7 @@ struct HostState {
             }
             if new == nil || (old.verified != nil && new?.verified == nil) {
                 profiles[server] = nil
-            } else if let pin = new?.fingerprint, !pin.isEmpty {
+            } else if let pin = new?.pin, !pin.isEmpty {
                 // 显式更新同一地址的证书不等于忘掉这台服务器的控制码和配对。
                 profiles[server]?.trust = pin
             }
@@ -256,7 +256,7 @@ struct HostState {
     /// 两端先后收到不同的首次证书时必须拒绝后者，而不是覆盖已保存的那一份。
     mutating func learnTrust(_ server: String, fp: String) -> Bool {
         guard let relay = app.relay(server), relay.server == server,
-              let learned = Relay.normalizeFp(fp), !learned.isEmpty else { return false }
+              let learned = Relay.normalizePin(fp), !learned.isEmpty else { return false }
         if let expected = relay.verified ?? profiles[server]?.trust { return expected == learned }
         profiles[server, default: HostProfile()].trust = learned
         return true

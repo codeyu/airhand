@@ -52,7 +52,8 @@ pub(super) struct Session {
     ended: watch::Sender<bool>,
     /// 被控端的一个会话槽位，会话结束时归还
     _slot: SlotGuard,
-    label: String,
+    /// 日志里的说法；`None`：开始时就因为日志太多没记（见 [`Broker::may_log`]），结束也不记
+    label: Option<String>,
 }
 
 const CONTROL: u8 = 1 << SessionLane::Control.number();
@@ -62,7 +63,7 @@ impl Session {
         host: (u64, quinn::Connection),
         ctrl: (u64, quinn::Connection),
         slot: SlotGuard,
-        label: String,
+        label: Option<String>,
     ) -> Self {
         Self {
             host,
@@ -209,17 +210,17 @@ impl Broker {
         let s = self.sessions.lock().remove(&id);
         if let Some(s) = s {
             s.ended.send_replace(true);
+            let Some(label) = s.label else { return };
             let file_bytes = s.file_bytes.load(Ordering::Relaxed);
             if file_bytes > 0 {
                 info!(
                     session_id = id,
                     file_bytes,
-                    "{}: session ended, {} of clipboard files relayed",
-                    s.label,
+                    "{label}: session ended, {} of clipboard files relayed",
                     crate::format_size(file_bytes)
                 );
             } else {
-                info!(session_id = id, "{}: session ended", s.label);
+                info!(session_id = id, "{label}: session ended");
             }
         }
     }

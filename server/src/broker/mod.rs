@@ -26,7 +26,16 @@
 //! 控制码空闲时也只认服务器为**这个控制码**签发过的密钥，对不上就分配一个新的——回答和控制码有没有人用无关。
 //! 新分配的控制码按来源限量（[`Config::new_codes_per_ip`]），防止批量占用控制码。
 //!
-//! 资源：每个来源同时最多 [`Config::max_conns_per_ip`] 条连接；QUIC 的流控窗口按"转发"来定（见 `main.rs`），
+//! IPv6 另外按 /48 限制猜码（[`limits::WIDE_FAIL_LIMIT`]），新控制码另外按天限量（[`limits::DAILY_CODES`]）。
+//!
+//! 接入密码（[`Config::password`]，可选）在版本握手里检查，不对的客户端什么也做不了。控制端没带重连凭证时，
+//! 服务器不告诉它被控端的名称和系统：被控端放行之后在端到端握手里自己说。
+//!
+//! 日志：对端引起的日志行按来源和总量限速（[`Broker::may_log`]），控制码只记前三位，客户端自报的名称先清理。
+//!
+//! 资源：还没通过版本握手的连接另外限量（[`limits::MAX_PENDING`]），流控窗口很小、不能开通道；通过之后占用总名额
+//! （[`Config::max_conns`]），窗口再放大（[`crate::open_windows`]）。信令消息限速（[`limits::Pace`]）。
+//! 每个来源同时最多 [`Config::max_conns_per_ip`] 条连接；QUIC 的流控窗口按"转发"来定（见 `main.rs`），
 //! 不读数据的一方最多让服务器替它缓存几 MiB，而不是几百 MiB。
 //!
 //! # 分成几块
@@ -45,7 +54,8 @@
 //! 状态都在 [`Broker`] 的几把同步锁里，拿着锁从不 `await`。同时拿几把的时候按 [`lock::Rank`] 的顺序：
 //!
 //! ```text
-//! hosts → reserved → sessions → bindings → waiters → watchers → failures → connects → new_codes → conns
+//! hosts → reserved → sessions → bindings → waiters → watchers → failures → wide_failures → connects
+//!   → new_codes → daily_codes → denied → conns → pending → logs
 //! ```
 //!
 //! 实际会同时拿的：`register` 拿着 hosts、reserved、bindings 去数 new_codes；`connect` 拿着 hosts 去拿 failures、
@@ -61,11 +71,13 @@ use std::time::{Duration, Instant};
 
 use airhand_link::wire::{read_frame, write_msg};
 use airhand_proto::framing;
-use airhand_proto::signal::{ClientHello, DevicePresence, ServerHello, ServerMsg};
+use airhand_proto::signal::{
+    ClientHello, DevicePresence, HelloRefusal, Password, ServerHello, ServerMsg,
+};
 use airhand_proto::{MAX_SIGNAL_MSG, Role, SIGNAL_VERSION};
 use anyhow::{Context, Result, bail};
 use quinn::{SendStream, VarInt};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
@@ -80,7 +92,7 @@ mod relay;
 mod tests;
 mod tokens;
 
-use limits::{Limiter, limiter_key};
+use limits::{ConnSlot, Limiter, LogBudget, clean, limiter_key};
 use lock::{Rank, Ranked};
 use registry::{HostConn, HostEntry, Reserved, Waiter};
 use relay::Session;
@@ -100,6 +112,10 @@ mod close {
 }
 
 pub struct Config {
+    /// 接入密码：所有客户端都要带。`None`：谁都能用这台服务器
+    pub password: Option<Password>,
+    /// 通过了版本握手的连接最多同时几条
+    pub max_conns: usize,
     pub max_sessions_per_host: usize,
     /// 固定控制码的绑定表文件，`None` 表示只在内存里
     pub db: Option<std::path::PathBuf>,
@@ -117,6 +133,7 @@ pub struct Config {
 }
 
 impl Config {
+    pub const DEFAULT_MAX_CONNS: usize = 512;
     pub const DEFAULT_MAX_CONNS_PER_IP: usize = 128;
     pub const DEFAULT_NEW_CODES_PER_IP: usize = 30;
     /// 发起之后不开流的会话占着槽位到配对超时（20 多秒）：一分钟 6 个，平均占着 2 个多，
@@ -163,12 +180,25 @@ pub struct Broker {
     watchers: Ranked<presence::Watchers>,
     /// 猜错控制码（按 [`limiter_key`]）
     failures: Limiter,
+    /// 同上，按 [`limits::registration_key`]
+    wide_failures: Limiter,
     /// 批准了的连接请求（按 [`limiter_key`] 和控制码）
     connects: Limiter<(std::net::IpAddr, u32)>,
     /// 新分配的控制码（按 [`limits::registration_key`]）
     new_codes: Limiter,
+    /// 同上，一天的
+    daily_codes: Limiter,
+    /// 试错接入密码（按 [`limiter_key`]）
+    denied: Limiter,
     /// 每个来源（[`limiter_key`]）现在有几条连接
     conns: Ranked<HashMap<std::net::IpAddr, usize>>,
+    /// 其中还没通过版本握手的（包括 QUIC 握手还没完成的）
+    pending: Ranked<HashMap<std::net::IpAddr, usize>>,
+    logs: Ranked<LogBudget>,
+    /// 因为太多没有记的日志行数
+    quiet: AtomicU64,
+    /// 通过了版本握手的连接的名额（[`Config::max_conns`]）
+    accepted: Arc<Semaphore>,
     next_conn: AtomicU64,
     /// 启动以来文件流一共转发了多少字节（见 [`relay`]）
     file_bytes: Arc<AtomicU64>,
@@ -177,6 +207,8 @@ pub struct Broker {
 /// 服务器现在的状况（[`Broker::stats`]）
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Stats {
+    /// 通过了版本握手的连接（被控端和控制端）
+    pub conns: usize,
     /// 连着服务器的被控端（包括正在注册的、正在断开的）
     pub hosts: usize,
     /// 会话：从服务器批准连接请求，到任何一端的控制通道结束（画面走直连的也算）
@@ -211,6 +243,7 @@ async fn writer_loop(
 impl Broker {
     pub fn new(cfg: Config) -> Result<Arc<Self>> {
         let bindings = Bindings::open(cfg.db.as_deref())?;
+        let accepted = Arc::new(Semaphore::new(cfg.max_conns.min(Semaphore::MAX_PERMITS)));
         Ok(Arc::new(Self {
             cfg,
             key: bindings.server_key(),
@@ -221,9 +254,16 @@ impl Broker {
             waiters: Ranked::default_with(Rank::Waiters),
             watchers: Ranked::default_with(Rank::Watchers),
             failures: Limiter::new(Rank::Failures, limits::FAIL_WINDOW),
+            wide_failures: Limiter::new(Rank::WideFailures, limits::FAIL_WINDOW),
             connects: Limiter::new(Rank::Connects, limits::CONNECT_WINDOW),
             new_codes: Limiter::new(Rank::NewCodes, limits::NEW_CODE_WINDOW),
+            daily_codes: Limiter::new(Rank::DailyCodes, limits::DAY),
+            denied: Limiter::new(Rank::Denied, limits::FAIL_WINDOW),
             conns: Ranked::default_with(Rank::Conns),
+            pending: Ranked::default_with(Rank::Pending),
+            logs: Ranked::default_with(Rank::Logs),
+            quiet: AtomicU64::new(0),
+            accepted,
             next_conn: AtomicU64::new(1),
             file_bytes: Arc::default(),
         }))
@@ -239,8 +279,11 @@ impl Broker {
             self.expire_reserved(now);
             self.expire_sessions(now);
             self.failures.cleanup();
+            self.wide_failures.cleanup();
             self.connects.cleanup();
             self.new_codes.cleanup();
+            self.daily_codes.cleanup();
+            self.denied.cleanup();
             if now >= next_expiry {
                 self.expire_bindings();
                 next_expiry = now + Duration::from_secs(3600);
@@ -275,6 +318,7 @@ impl Broker {
             (bindings.len(), bindings.retired_len())
         };
         Stats {
+            conns: self.conns_in_use(),
             hosts,
             sessions,
             starting,
@@ -288,9 +332,54 @@ impl Broker {
         self.file_bytes.load(Ordering::Relaxed)
     }
 
+    fn conns_in_use(&self) -> usize {
+        self.cfg
+            .max_conns
+            .min(Semaphore::MAX_PERMITS)
+            .saturating_sub(self.accepted.available_permits())
+    }
+
+    /// 上次调用以来因为太多没有记的日志行数（见 [`Broker::may_log`]）
+    pub fn take_unlogged(&self) -> u64 {
+        self.quiet.swap(0, Ordering::Relaxed)
+    }
+
+    /// 检查接入密码；`None`：可以用。不对的晚一点回答，放慢猜测
+    async fn refuse_access(
+        &self,
+        source: std::net::IpAddr,
+        given: Option<&Password>,
+    ) -> Option<HelloRefusal> {
+        let expected = self.cfg.password.as_ref()?;
+        if self.denied.count(source) >= limits::DENY_LIMIT {
+            return Some(HelloRefusal::Limited);
+        }
+        if let Some(given) = given {
+            if tokens::same_password(given, expected) {
+                return None;
+            }
+            // 没带密码的不算猜：多半是还没改设置的客户端
+            self.denied.hit(source);
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        Some(HelloRefusal::Password)
+    }
+
     pub async fn handle_incoming(self: Arc<Self>, incoming: quinn::Incoming) {
         let remote = incoming.remote_address();
         let peer = SocketAddr::new(remote.ip().to_canonical(), remote.port());
+        let source = limiter_key(peer.ip());
+        if !incoming.remote_address_validated() && incoming.may_retry() && self.crowded(source) {
+            let _ = incoming.retry();
+            return;
+        }
+        let Some(pending) = self.begin(source) else {
+            if self.may_log(peer.ip()) {
+                info!(%peer, "too many connections are still being set up, refusing");
+            }
+            incoming.refuse();
+            return;
+        };
         let conn = match timeout(HANDSHAKE_TIMEOUT, incoming).await {
             Ok(Ok(c)) => c,
             Ok(Err(e)) => {
@@ -303,15 +392,17 @@ impl Broker {
             }
         };
         // 握手完成之后才算（地址已经验证过，伪造源地址占不了别人的名额）
-        let Some(_slot) = self.admit(limiter_key(peer.ip())) else {
-            info!(%peer, "too many connections from this network, refusing");
+        let Some(_slot) = self.admit(source) else {
+            if self.may_log(peer.ip()) {
+                info!(%peer, "too many connections from this network, refusing");
+            }
             conn.close(
                 VarInt::from_u32(close::TOO_MANY_CONNECTIONS),
                 b"too many connections from this network",
             );
             return;
         };
-        if let Err(e) = self.handle_conn(conn.clone(), peer).await {
+        if let Err(e) = self.handle_conn(conn.clone(), peer, pending).await {
             debug!(%peer, "connection ended: {e:#}");
         }
         conn.close(VarInt::from_u32(0), b"bye");
@@ -321,6 +412,7 @@ impl Broker {
         self: &Arc<Self>,
         conn: quinn::Connection,
         peer: SocketAddr,
+        pending: ConnSlot<'_>,
     ) -> Result<()> {
         let conn_id = self.next_conn.fetch_add(1, Ordering::Relaxed);
         let (mut send, mut recv) = timeout(HANDSHAKE_TIMEOUT, conn.accept_bi())
@@ -339,9 +431,35 @@ impl Broker {
         let ClientHello {
             version,
             role,
-            mut name,
-            mut os,
+            name,
+            os,
+            password,
         } = framing::decode_known(&buf).context("the first message must be Hello")?;
+        let mut refused = None;
+        let mut permit = None;
+        if version == SIGNAL_VERSION {
+            refused = self
+                .refuse_access(limiter_key(peer.ip()), password.as_ref())
+                .await;
+            // 查询地址的连接马上就结束，一直占着 `pending`，不另外占总名额
+            if refused.is_none() && role != Role::Observe {
+                permit = self.accepted.clone().try_acquire_owned().ok();
+                if permit.is_none() {
+                    refused = Some(HelloRefusal::Full);
+                }
+            }
+        }
+        if let Some(why) = refused {
+            if self.may_log(peer.ip()) {
+                info!(%peer, ?role, reason = ?why, "client refused");
+            }
+            let mut hello = ServerHello::new(None);
+            hello.refused = Some(why);
+            write_msg(&mut send, &hello).await?;
+            send.finish()?;
+            let _ = timeout(HANDSHAKE_TIMEOUT, send.stopped()).await;
+            return Ok(());
+        }
         let mut hello = ServerHello::new(self.cfg.file_limit);
         if role == Role::Observe && version == SIGNAL_VERSION {
             hello.observed = Some(registry::observed(&conn));
@@ -354,19 +472,23 @@ impl Broker {
             return Ok(());
         }
         if version != SIGNAL_VERSION {
-            info!(%peer, version, "rejected client: signal version mismatch");
+            if self.may_log(peer.ip()) {
+                info!(%peer, version, "rejected client: signal version mismatch");
+            }
             send.finish()?;
             // 等 Hello 被确认送达再关闭，不靠固定延时。
             let _ = timeout(HANDSHAKE_TIMEOUT, send.stopped()).await;
             return Ok(());
         }
         anyhow::ensure!(role.is_known(), "unknown role {role:?}");
-        for field in [&mut name, &mut os] {
-            if let Some((end, _)) = field.char_indices().nth(64) {
-                field.truncate(end);
-            }
+        let (name, os) = (clean(&name), clean(&os));
+        crate::open_windows(&conn, self.conns_in_use());
+        drop(pending);
+        let _permit = permit;
+        let logged = self.may_log(peer.ip());
+        if logged {
+            info!(%peer, conn_id, ?role, ?name, ?os, version, "client connected");
         }
-        info!(%peer, conn_id, ?role, %name, %os, version, "client connected");
 
         let (tx, rx) = mpsc::channel::<ServerMsg>(64);
         let (presence, snapshots) = watch::channel(DevicePresence::default());
@@ -409,7 +531,9 @@ impl Broker {
         if let Some(code) = host_code {
             self.unregister(conn_id, code);
         }
-        info!(%peer, conn_id, ?role, "client disconnected");
+        if logged {
+            info!(%peer, conn_id, ?role, "client disconnected");
+        }
         res
     }
 }

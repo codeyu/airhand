@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use airhand_link::net::{TrustStore, parse_fingerprint};
+use airhand_link::net::{TrustStore, parse_access};
 use airhand_link::secure::Identity;
 use airhand_paths::{is_link, lock_directory, write_atomic, write_new};
 use airhand_proto::handshake::RoutePolicy;
@@ -84,16 +84,27 @@ impl Drop for State {
 
 impl State {
     fn new() -> Result<Self> {
-        let seed = Relay::new("", DEFAULT_SERVER, DEFAULT_SERVER_FP)?;
+        Self::seeded(DEFAULT_SERVER, DEFAULT_SERVER_FP)
+    }
+
+    /// An empty `server` means no built-in relay.
+    pub(super) fn seeded(server: &str, fingerprint: &str) -> Result<Self> {
+        let mut relays = Vec::new();
         let mut remembered = BTreeMap::new();
-        if let Some(fp) = parse_fingerprint(&seed.fingerprint)? {
-            remembered.insert(seed.server.clone(), fp);
+        if !server.is_empty() {
+            let seed = Relay::new("", server, fingerprint)?;
+            if let Some(fp) = parse_access(&seed.fingerprint)?.pin {
+                remembered.insert(seed.server.clone(), fp);
+            }
+            relays.push(seed);
         }
         Ok(Self {
             version: VERSION,
             relay_revision: 0,
-            selected: seed.server.clone(),
-            relays: vec![seed],
+            selected: relays
+                .first()
+                .map_or_else(String::new, |r: &Relay| r.server.clone()),
+            relays,
             _discarded_sound: false,
             route: RoutePolicy::Auto,
             session_defaults: Default::default(),
@@ -141,7 +152,7 @@ impl State {
                 "invalid saved relay"
             );
             ensure!(seen.insert(&r.server), "duplicate relay");
-            if let Some(fp) = parse_fingerprint(&r.fingerprint)? {
+            if let Some(fp) = parse_access(&r.fingerprint)?.pin {
                 ensure!(
                     self.remembered.get(&r.server) == Some(&fp),
                     "inconsistent saved relay pin"

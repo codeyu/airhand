@@ -23,6 +23,14 @@ docker compose logs airhand | grep fingerprint
 
 **双栈直连候选**：默认监听 IPv4 和 IPv6，请检查两边的防火墙规则。只想开放 IPv4 时明确设置 `AIRHAND_LISTEN=0.0.0.0:4433`。要让两端同时获取两种公网映射，客户端应填写同时有 A 和 AAAA 记录的中转域名，两个地址族的 UDP 端口都要能到达同一中转、使用同一张证书。检查 Docker 网络或 UDP 代理是否保留了客户端真实的源 IP 和端口（只发布端口不一定能保留 IPv6 来源）。只有单栈、填写 IP 字面量或另一路不可达时，仍使用已有映射和本机网卡候选；不会查询第三方 STUN。
 
+**接入密码**：建议设置，否则知道地址的人都能用这台服务器中转。在 Compose 文件旁的 `.env` 里写入密码，再重新创建容器：
+
+```bash
+echo "AIRHAND_PASSWORD=$(openssl rand -hex 16)" >> .env && docker compose up -d
+```
+
+然后在每个客户端的“证书指纹”里填 `指纹#密码`（被控端、控制端、手机都一样；网页控制台写在 `AIRHAND_SERVER_FP` 里）。密码只会发给指纹对得上的服务器，所以不能只填密码。**0.6.0 及更早的客户端不支持密码**，连不上设置了密码的服务器，请先更新客户端。更换密码后，已经连着的客户端不受影响，直到服务器重启或它们重新连接。
+
 环境变量（见 `docker-compose.yml`）：
 
 | 变量 | 默认值 | 说明 |
@@ -32,14 +40,16 @@ docker compose logs airhand | grep fingerprint
 | `AIRHAND_CERT` / `AIRHAND_KEY` | 中转数据目录里的 `cert.pem` / `key.pem` | TLS 证书和私钥，两者都不存在时自动生成 |
 | `AIRHAND_CERT_NAMES` | `airhand,localhost` | 自动生成证书时写入的 SAN |
 | `AIRHAND_DB` | 中转数据目录里的 `airhand.db`，不随 `AIRHAND_CERT` 改变 | 保存固定和已作废控制码的 SQLite 数据库。丢失后，控制码可能被分给别的被控端。数据库打不开或版本不支持时，服务器拒绝启动 |
+| `AIRHAND_PASSWORD` | 空 | 接入密码：12 到 128 个可见 ASCII 字符，不含空格。写错时服务器拒绝启动。留空则不需要密码 |
+| `AIRHAND_MAX_CONNS` | `512` | 整个服务器同时最多几条连接。连接多了每条的缓冲区会变小（16 MiB 到 2 MiB）；调大时也要调大内存上限（Compose 的 `AIRHAND_MEM_LIMIT`，默认 `1g`） |
 | `AIRHAND_MAX_SESSIONS` | `4` | 每台被控端同时允许的控制端数量 |
 | `AIRHAND_MAX_CONNS_PER_IP` | `128` | 同一个 IPv4 地址 / IPv6 的 /64 同时最多几条连接（网页控制台每个标签页一条；很多被控端共用一个出口 IP 时调大） |
-| `AIRHAND_NEW_CODES_PER_IP` | `30` | 同一个 IPv4 地址 / IPv6 的 /48 每 10 分钟最多分配几个新控制码（取回原来的控制码不算） |
+| `AIRHAND_NEW_CODES_PER_IP` | `30` | 同一个 IPv4 地址 / IPv6 的 /48 每 10 分钟最多分配几个新控制码，一天最多是它的 3 倍（取回原来的控制码不算） |
 | `AIRHAND_CONNECTS_PER_MINUTE` | `6` | 同一个 IPv4 地址 / IPv6 的 /64 一分钟内最多向同一台被控端发起几次连接（不低于 `AIRHAND_MAX_SESSIONS`；很多控制端共用一个出口 IP 连同一台被控端时调大） |
 | `AIRHAND_MAX_FILE_SIZE` | `50MiB` | 剪贴板传文件时，一次粘贴经中转最多传多少（可以写 `512KiB`、`2GiB` 或字节数；`0`：中转不传文件；`unlimited`：不限）。两端直连通着时不经中转，不受它限制。服务器只看得到密文，按单条流兜底，这是资源上的限制，不是安全边界 |
 | `RUST_LOG` | `info` | 日志级别 |
 
-镜像（`ghcr.io/sqlpxc/airhand-server`）基于 distroless，在容器里以 root 运行。在 Linux 宿主机上使用 rootful Docker 时，挂载目录里生成的文件通常属于 root。备份或切换服务账户时请检查所有权。
+镜像（`ghcr.io/sqlpxc/airhand-server`）基于 distroless，在容器里以 root 运行；Compose 文件去掉了除 `DAC_OVERRIDE`（读写挂载目录要用）以外的特权，并把程序文件系统设为只读。在 Linux 宿主机上使用 rootful Docker 时，挂载目录里生成的文件通常属于 root。备份或切换服务账户时请检查所有权。
 
 **UDP 缓冲区**：服务器把 socket 的收发缓冲区设成 8 MiB（系统默认只有约 208 KB，几十 Mbps 的画面一个突发就能把它填满、整批丢包，表现为卡顿和延迟尖峰）。Linux 内核会把超过 `net.core.rmem_max` / `wmem_max` 的部分悄悄截掉（容器里改不了，要在宿主机上改），被截掉时服务器启动时会在日志里警告：
 
@@ -74,7 +84,7 @@ docker compose up -d
 |---|---|---|
 | `AIRHAND_SERVER` | Compose 必填，直接运行时为 `127.0.0.1:4433` | 中转服务器地址 `host:port` |
 | `AIRHAND_WEB_DATA_DIR` | 程序旁的 `data/` | 独立部署时可指定绝对路径。Docker 镜像已设为 `/data` |
-| `AIRHAND_SERVER_FP` | 空 | 固定已核实的中转证书指纹。留空则首次连接时记住证书，以后证书变化时拒绝连接 |
+| `AIRHAND_SERVER_FP` | 空 | 固定已核实的中转证书指纹；中转有接入密码时写成 `指纹#密码`。留空则首次连接时记住证书，以后证书变化时拒绝连接 |
 | `AIRHAND_SERVER_TRUST` | 网页控制台数据目录里的 `server-trust.txt` | 首次连接的信任记录。更改信任前请独立核实新证书 |
 | `AIRHAND_NAME` | `Airhand Web` | 被控端托盘里“谁在控制”显示的名称 |
 | `AIRHAND_WEB_IDENTITY` | 网页控制台数据目录里的 `controller-key.txt` | 所有标签页共用的控制端私钥，丢失后需重新配对。端到端加密的终点是网页控制台，它所在的机器看得到画面（见[安全](security.zh-CN.md#端到端加密)） |

@@ -330,7 +330,7 @@ impl Hub {
             .child(note(tr("服务器地址与端口（IPv6 地址请加方括号）", "Server address and port (bracket IPv6 addresses)")))
             .child(Input::new(&editor.address).disabled(busy || lock.is_some()))
             .children(lock.map(note))
-            .child(note(tr("证书指纹（可选 · 64 位十六进制）", "Certificate fingerprint (optional · 64 hex digits)")))
+            .child(note(tr("证书指纹（可选 · 64 位十六进制 · 有接入密码时写成 指纹#密码）", "Certificate fingerprint (optional · 64 hex digits · fingerprint#password if the relay has one)")))
             .child(Input::new(&editor.pin).disabled(busy))
             .child(note(tr(
                 "请向管理员核实 SHA-256 指纹。留空时会记住首次连接的证书，清空指纹不会删除已记住的证书。",

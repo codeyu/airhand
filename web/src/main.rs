@@ -8,7 +8,7 @@
 //! * `AIRHAND_SERVER`          中转服务器地址 `host:port`，默认 `127.0.0.1:4433`；`lan` 表示只允许局域网直连
 //! * `AIRHAND_WEB_LAN_ALLOW`   服务端允许直连的私网 `IP:端口`（IPv6 写 `[地址]:端口`），逗号分隔，默认禁用
 //! * `AIRHAND_SERVER_FP`       中转服务器的证书指纹（服务器日志里打印的那个）；不设置则第一次连上时记下服务器的指纹，
-//!   之后只认它（见 [`trust`]）
+//!   之后只认它（见 [`trust`]）。服务器有接入密码时写成 `指纹#密码`
 //! * `AIRHAND_WEB_DATA_DIR`    可选的网页控制台数据目录（绝对路径）。默认是程序旁的 `data/`，仓库内的 Cargo 构建用 `data/web/`
 //! * `AIRHAND_SERVER_TRUST`    没有设置 `AIRHAND_SERVER_FP` 时，记下的指纹存在这个文件里。默认数据目录里的 `server-trust.txt`
 //! * `AIRHAND_WEB_IDENTITY`    网页控制台的端到端加密身份（见 [`identity`]）。默认数据目录里的 `controller-key.txt`

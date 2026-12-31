@@ -126,6 +126,27 @@ final class RelayTests: XCTestCase {
         XCTAssertEqual(settings, original)
     }
 
+    func testAccessPasswordsStayOutOfTrustRecords() throws {
+        let secret = "Correct-Horse#1"
+        let old = AppSettings(seed: home, fingerprint: "")
+        var settings = old
+        settings.setRelay(original: home, address: home, fingerprint: " \(Array(repeating: "AB", count: 32).joined(separator: ":")) # \(secret) ")
+        XCTAssertEqual(settings.selectedRelay.fingerprint, "\(a)#\(secret)")
+        XCTAssertEqual(settings.selectedRelay.verified, a)
+        XCTAssertTrue(old.selectedRelay.needsRestart(settings.selectedRelay))
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings)), settings)
+        // 清空之后只记住证书，不留下密码
+        settings.setRelay(original: home, address: home, fingerprint: "")
+        XCTAssertEqual(settings.selectedRelay.remembered, a)
+        for bad in ["#\(secret)", "\(a)#", "\(a)#short", "\(a)#with a space", "\(a)#\(String(repeating: "x", count: 129))", "ab#\(secret)"] {
+            XCTAssertNil(Relay.normalizeFp(bad), bad)
+        }
+        XCTAssertNil(Relay.normalizePin("\(a)#\(secret)"))
+        var untouched = old
+        untouched.learnTrust(home, fp: "\(a)#\(secret)")
+        XCTAssertEqual(untouched, old)
+    }
+
     func testRejectDuplicatesInvalidAndDamagedServers() throws {
         var settings = AppSettings(seed: home, fingerprint: "")
         settings.setRelay(original: nil, address: work, fingerprint: "")

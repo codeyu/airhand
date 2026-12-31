@@ -20,7 +20,7 @@ use quinn::{RecvStream, VarInt};
 use rand::Rng;
 use tracing::{debug, info, warn};
 
-use super::limits::{FAIL_LIMIT, SlotGuard, limiter_key, registration_key};
+use super::limits::{Pace, SlotGuard, limiter_key, masked, registration_key};
 use super::presence::Subscription;
 use super::relay::Session;
 use super::tokens::{Secrets, ct_eq};
@@ -180,7 +180,9 @@ impl Broker {
     ) -> Result<()> {
         let peer = host.peer;
         let conn_id = host.conn_id;
+        let mut pace = Pace::new();
         while let Some(msg) = read_msg::<_, ClientMsg>(&mut recv, MAX_SIGNAL_MSG, buf).await? {
+            pace.wait().await;
             match (msg, *code) {
                 (
                     ClientMsg::Register {
@@ -193,7 +195,9 @@ impl Broker {
                     let (got, barrier) = match self.register(host, reclaim, keep, rekey) {
                         Ok(r) => r,
                         Err(refused) => {
-                            info!(%peer, conn_id, ?refused, "registration refused");
+                            if self.may_log(peer.ip()) {
+                                info!(%peer, conn_id, ?refused, "registration refused");
+                            }
                             host.conn
                                 .close(VarInt::from_u32(close::REGISTER_REFUSED), refused.reason());
                             return Ok(());
@@ -214,21 +218,25 @@ impl Broker {
                         None => "got a new control code",
                     };
                     // fixed：被控端保存控制码，服务器一直为它保留；rekey：顺便换一个密钥（见 ClientMsg::Register）
-                    info!(%peer, conn_id, code = got, ?previous, fixed = keep, rekey, "host registered: {how}");
+                    if self.may_log(peer.ip()) {
+                        info!(%peer, conn_id, code = masked(got), previous = previous.map(masked), fixed = keep, rekey, "host registered: {how}");
+                    }
                 }
                 (ClientMsg::Release, Some(c)) => {
                     if let Some(barrier) = self.release(conn_id, c) {
                         // 落盘之后再接着读：被控端等到连接断开才算放弃完了（见 airhand_link::host），
                         // 之后服务器崩溃了，旧密钥也取不回这个控制码
                         self.persisted(barrier).await;
-                        info!(
-                            %peer,
-                            conn_id,
-                            code = c,
-                            "host changed its control code: the old one is retired (nobody can take it back, \
-                             not handed out again for {} days)",
-                            RETIRED_HOLD.as_secs() / (24 * 3600)
-                        );
+                        if self.may_log(peer.ip()) {
+                            info!(
+                                %peer,
+                                conn_id,
+                                code = masked(c),
+                                "host changed its control code: the old one is retired (nobody can take it back, \
+                                 not handed out again for {} days)",
+                                RETIRED_HOLD.as_secs() / (24 * 3600)
+                            );
+                        }
                     }
                 }
                 (ClientMsg::Rekey { secret }, Some(c)) => {
@@ -239,9 +247,16 @@ impl Broker {
                         self.persisted(barrier).await;
                     }
                     let _ = host.tx.send(ServerMsg::Rekeyed { secret });
-                    info!(%peer, conn_id, code = c, "host disconnected all its controllers: gave it a new secret, earlier reconnect tokens no longer work");
+                    if self.may_log(peer.ip()) {
+                        info!(%peer, conn_id, code = masked(c), "host disconnected all its controllers: gave it a new secret, earlier reconnect tokens no longer work");
+                    }
                 }
-                (other, _) => warn!(%peer, "invalid message from host: {other:?}"),
+                // 不记内容：里面可能有密钥，也可能很长
+                _ => {
+                    if self.may_log(peer.ip()) {
+                        warn!(%peer, conn_id, "unexpected message from a host");
+                    }
+                }
             }
         }
         Ok(())
@@ -310,7 +325,7 @@ impl Broker {
             Some(chosen) => chosen,
             None => {
                 let source = registration_key(host.peer.ip());
-                if self.new_codes.count(source) >= self.cfg.new_codes_per_ip {
+                if self.out_of_codes(source) {
                     return Err(Refused::Limited);
                 }
                 // 作废了的控制码过了一段时间也可以分（见 crate::codes::RETIRED_HOLD）
@@ -331,6 +346,7 @@ impl Broker {
                     })
                     .ok_or(Refused::Exhausted)?;
                 self.new_codes.hit(source);
+                self.daily_codes.hit(source);
                 (code, Secrets::new(self.issue_secret(code)))
             }
         };
@@ -381,7 +397,7 @@ impl Broker {
         if let Some(list) = self.waiters.lock().remove(&code) {
             for w in &list {
                 debug!(
-                    code,
+                    code = masked(code),
                     ctrl = w.conn_id,
                     "telling a waiting controller that the host is back"
                 );
@@ -498,8 +514,10 @@ impl Broker {
         let mut waiting: Vec<u32> = Vec::new();
         let mut subscription = Subscription::new(self, conn_id);
         let mut next_watch = Instant::now();
+        let mut pace = Pace::new();
         let result = async {
             while let Some(msg) = read_msg::<_, ClientMsg>(&mut recv, MAX_SIGNAL_MSG, buf).await? {
+                pace.wait().await;
                 if let ClientMsg::WatchDevices {
                     generation,
                     devices,
@@ -522,7 +540,9 @@ impl Broker {
                     init,
                 } = msg
                 else {
-                    warn!(%peer, "invalid message from controller");
+                    if self.may_log(peer.ip()) {
+                        warn!(%peer, conn_id, "unexpected message from a controller");
+                    }
                     continue;
                 };
                 // 握手的第一条消息原样交给被控端：太大的话被控端读不了通知（我们的客户端不会发这么大的）
@@ -536,7 +556,9 @@ impl Broker {
                         // 放慢猜码速度
                         tokio::time::sleep(Duration::from_millis(400)).await;
                     }
-                    info!(%peer, code, "connect request refused: {}", denied.describe());
+                    if self.may_log(peer.ip()) {
+                        info!(%peer, code = masked(code), "connect request refused: {}", denied.describe());
+                    }
                 }
                 let result = result.map_err(Denied::error);
                 let _ = tx.send(ServerMsg::connect_result(req_id, result));
@@ -586,7 +608,7 @@ impl Broker {
             }
             None => {
                 // 先检查限速再查控制码：被限速时不透露控制码是否存在
-                if self.failure_count(ctrl.ip) >= FAIL_LIMIT {
+                if self.guessing(ctrl.ip) {
                     return Err(Denied::Limited);
                 }
                 // 还没准备好的被控端（正在注册、正在断开）和不存在的控制码答得一样
@@ -607,7 +629,9 @@ impl Broker {
         if before >= self.cfg.max_sessions_per_host {
             return Err(Denied::Busy);
         }
-        let label = format!("{}@{} -> {code}", ctrl.name, ctrl.peer);
+        let label = self
+            .may_log(ctrl.peer.ip())
+            .then(|| format!("{:?}@{} -> {}", ctrl.name, ctrl.peer, masked(code)));
         let session_id = self.add_session(Session::new(
             (host.conn_id, host.conn.clone()),
             (ctrl.conn_id, ctrl.tx.conn.clone()),
@@ -632,11 +656,18 @@ impl Broker {
             });
         }
         self.connects.hit(source);
-        info!(session_id, "{label}: session created");
+        if let Some(label) = label {
+            info!(session_id, "{label}: session created");
+        }
+        // 没带凭证的只证明它说对了控制码，还没配对：不告诉它这是谁的电脑（被控端放行之后自己说）
+        let (host_name, host_os) = match resume {
+            Some(_) => (host.name.clone(), host.os.clone()),
+            None => Default::default(),
+        };
         Ok(SessionGrant {
             session_id,
-            host_name: host.name.clone(),
-            host_os: host.os.clone(),
+            host_name,
+            host_os,
             resume: self.resume_token(code, &host.secrets.cur),
             observed: observed(&ctrl.tx.conn),
         })

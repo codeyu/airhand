@@ -23,6 +23,14 @@ Upgrade the clients, web console service and relay together. All use signaling v
 
 **Dual-stack candidates**: the relay now listens on both IPv4 and IPv6 by default. Check firewall rules for both, or set `AIRHAND_LISTEN=0.0.0.0:4433` for IPv4 only. To discover both public mappings, configure clients with a relay hostname that has A and AAAA records. UDP on both families must reach the same relay with the same certificate. Check that Docker networking or UDP proxies preserve source IPs and ports; publishing a port alone may not preserve IPv6 sources. With an IP literal, a single-stack network or an unreachable second family, clients keep the original mapping and local interface candidates. No third-party STUN service is contacted.
 
+**Access password**: recommended. Without one, anyone who knows the address can relay through this server. Put it in `.env` next to the Compose file and recreate the container:
+
+```bash
+echo "AIRHAND_PASSWORD=$(openssl rand -hex 16)" >> .env && docker compose up -d
+```
+
+Then enter `fingerprint#password` as the certificate fingerprint on every client (hosts, controllers and phones; `AIRHAND_SERVER_FP` for the web console). The password is only ever sent to a server whose fingerprint matches, so it can't be entered on its own. **Clients up to 0.6.0 don't support passwords** and can't connect to a server that has one; update them first. Changing the password doesn't affect clients that are already connected until the server restarts or they reconnect.
+
 Environment variables (see `docker-compose.yml`):
 
 | Variable | Default | Description |
@@ -32,14 +40,16 @@ Environment variables (see `docker-compose.yml`):
 | `AIRHAND_CERT` / `AIRHAND_KEY` | `cert.pem` / `key.pem` in the relay directory | TLS certificate and private key; generated when both are absent |
 | `AIRHAND_CERT_NAMES` | `airhand,localhost` | SANs written into an auto-generated certificate |
 | `AIRHAND_DB` | `airhand.db` in the relay directory, independent of `AIRHAND_CERT` | SQLite database of fixed and retired codes. Losing it can release codes to other hosts. If the database cannot be opened or has an unsupported version, startup fails |
+| `AIRHAND_PASSWORD` | empty | Access password: 12 to 128 visible ASCII characters, no spaces. The server refuses to start if it's invalid. Empty: no password needed |
+| `AIRHAND_MAX_CONNS` | `512` | Max simultaneous connections in total. Each connection's buffers shrink as the number grows (16 MiB down to 2 MiB). If you raise it, raise the memory limit too (`AIRHAND_MEM_LIMIT` in Compose, default `1g`) |
 | `AIRHAND_MAX_SESSIONS` | `4` | Max simultaneous controllers per host |
 | `AIRHAND_MAX_CONNS_PER_IP` | `128` | Max simultaneous connections per IPv4 address / IPv6 /64 (a web console uses one per browser tab; raise it if many hosts share one public IP) |
-| `AIRHAND_NEW_CODES_PER_IP` | `30` | Max fresh control codes per IPv4 address / IPv6 /48 per 10 minutes (getting an existing code back doesn't count) |
+| `AIRHAND_NEW_CODES_PER_IP` | `30` | Max fresh control codes per IPv4 address / IPv6 /48 per 10 minutes, and 3 times as many per day (getting an existing code back doesn't count) |
 | `AIRHAND_CONNECTS_PER_MINUTE` | `6` | Max connections per minute from one IPv4 address / IPv6 /64 to the same host (never lower than `AIRHAND_MAX_SESSIONS`; raise it if many controllers behind one public IP connect to the same host) |
 | `AIRHAND_MAX_FILE_SIZE` | `50MiB` | Clipboard file transfer: the most one paste may send through the relay (`512KiB`, `2GiB` or a byte count; `0`: the relay carries no files; `unlimited`: no limit). Doesn't apply while the two ends have a direct path. The server only sees ciphertext and enforces it per stream: it's a resource limit, not a security boundary |
 | `RUST_LOG` | `info` | Log level |
 
-The distroless image (`ghcr.io/sqlpxc/airhand-server`) runs as root inside the container. With rootful Docker on Linux, the files it creates in the bind mount normally belong to root. Check ownership when backing up or switching to a different service account.
+The distroless image (`ghcr.io/sqlpxc/airhand-server`) runs as root inside the container. The Compose file drops every capability except `DAC_OVERRIDE` (needed for the bind mount) and makes the program file system read-only. With rootful Docker on Linux, the files it creates in the bind mount normally belong to root. Check ownership when backing up or switching to a different service account.
 
 **UDP buffers**: the server sets its socket's send and receive buffers to 8 MiB (the system default is only about 208 KB, which a burst of video at a few tens of Mbps fills up, dropping whole batches of packets: stutter and latency spikes). The Linux kernel silently caps anything above `net.core.rmem_max` / `wmem_max` (this can't be changed from inside the container; set it on the host), and the server logs a warning at startup when that happens:
 
@@ -74,7 +84,7 @@ Environment variables (see `web/docker-compose.yml` and `web/.env.example`):
 |---|---|---|
 | `AIRHAND_SERVER` | Required by Compose; `127.0.0.1:4433` otherwise | Relay server address `host:port` |
 | `AIRHAND_WEB_DATA_DIR` | `data/` beside the binary | Optional absolute path for standalone deployments. The Docker image sets `/data` |
-| `AIRHAND_SERVER_FP` | empty | Pin the verified relay certificate fingerprint. If unset, the first certificate is remembered and a different one is refused later |
+| `AIRHAND_SERVER_FP` | empty | Pin the verified relay certificate fingerprint, written as `fingerprint#password` if the relay has an access password. If unset, the first certificate is remembered and a different one is refused later |
 | `AIRHAND_SERVER_TRUST` | `server-trust.txt` in the web directory | First-use trust record. Independently verify certificate changes before updating trust |
 | `AIRHAND_NAME` | `Airhand Web` | The name shown in the host's tray under who is controlling it |
 | `AIRHAND_WEB_IDENTITY` | `controller-key.txt` in the web directory | Private controller key shared by all tabs. Losing it requires pairing again. End-to-end encryption ends at the console, so the machine running it can see the picture (see [Security](security.md#end-to-end-encryption)) |

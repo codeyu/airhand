@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn a_build_without_a_relay_starts_with_an_empty_valid_profile() {
+    assert_eq!(built_in_relay(Some("none")), "");
+    assert_eq!(built_in_relay(Some("")), "");
+    assert_eq!(built_in_relay(Some("relay:4433")), "relay:4433");
+    assert_eq!(built_in_relay(None), "127.0.0.1:4433");
+    let state = storage::State::seeded("", "").unwrap();
+    assert!(state.relays.is_empty() && state.selected.is_empty());
+    assert!(state.remembered.is_empty());
+    storage::State::decode(&serde_json::to_vec(&state).unwrap()).unwrap();
+}
+
+#[test]
 fn seed_is_an_ordinary_entry_and_deleting_the_last_relay_survives_restart() {
     let dir = TempDir::new().unwrap();
     let mut p = open(&dir);

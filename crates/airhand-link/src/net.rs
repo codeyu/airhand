@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use crate::wire::read_frame;
 use airhand_proto::framing;
-use airhand_proto::signal::{ClientHello, ClientMsg, ServerHello};
+use airhand_proto::signal::{ClientHello, ClientMsg, HelloRefusal, Password, ServerHello};
 use airhand_proto::{ALPN, MAX_SIGNAL_MSG, Role, SIGNAL_VERSION};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use quinn::crypto::rustls::QuicClientConfig;
@@ -82,6 +82,8 @@ pub struct LinkConfig {
     pub server: String,
     /// 怎样校验服务器的证书（见模块说明）
     pub trust: Trust,
+    /// 服务器的接入密码。只有固定了指纹才会有（见 [`parse_access`]）
+    pub password: Option<Password>,
     /// 告诉服务器的本机名称（被控端的托盘里显示"谁在控制"），空字符串表示不知道
     pub name: String,
     /// 本机操作系统，仅用于展示
@@ -155,6 +157,7 @@ impl LinkConfig {
         Self {
             server: crate::lan::NAMESPACE.into(),
             trust: Trust::Lan { port },
+            password: None,
             name: name.into(),
             os: os.into(),
         }
@@ -165,6 +168,7 @@ impl LinkConfig {
     }
 
     /// `fingerprint`：服务器日志里打印的 64 位十六进制指纹（允许用 `:` 或空白分隔）。
+    /// 服务器有接入密码时写成 `指纹#密码`（见 [`parse_access`]）。
     /// 空字符串表示没有配置：第一次连上时记下服务器的指纹（先只记在内存里，用 [`LinkConfig::with_store`] 换成能保存下来的）。
     pub fn new(
         server: impl Into<String>,
@@ -177,13 +181,15 @@ impl LinkConfig {
             server.trim() != crate::lan::NAMESPACE,
             "reserved LAN namespace"
         );
-        let trust = match parse_fingerprint(fingerprint)? {
+        let access = parse_access(fingerprint)?;
+        let trust = match access.pin {
             Some(fp) => Trust::Pinned(fp),
             None => Trust::FirstUse(Arc::new(MemoryTrust::default())),
         };
         Ok(Self {
             server,
             trust,
+            password: access.password,
             name: name.into(),
             os: os.into(),
         })
@@ -240,6 +246,54 @@ pub fn parse_fingerprint(s: &str) -> Result<Option<[u8; 32]>> {
         *b = u8::from_str_radix(std::str::from_utf8(pair)?, 16)?;
     }
     Ok(Some(out))
+}
+
+/// 用户填的服务器凭据：证书指纹，以及可选的接入密码。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Access {
+    pub pin: Option<[u8; 32]>,
+    /// 有密码就一定有指纹：密码不能交给还没核实的服务器
+    pub password: Option<Password>,
+}
+
+/// 解析 `指纹` 或 `指纹#密码`；空字符串表示都没有配置。指纹的写法见 [`parse_fingerprint`]。
+/// 错误里不含密码。
+pub fn parse_access(s: &str) -> Result<Access> {
+    let Some((pin, password)) = s.split_once('#') else {
+        return Ok(Access {
+            pin: parse_fingerprint(s)?,
+            password: None,
+        });
+    };
+    let pin = parse_fingerprint(pin)?
+        .context("an access password needs the certificate fingerprint in front of it")?;
+    let password = Password::new(password.trim()).with_context(|| {
+        format!(
+            "the access password must be {} to {} visible ASCII characters without spaces",
+            Password::MIN,
+            Password::MAX
+        )
+    })?;
+    Ok(Access {
+        pin: Some(pin),
+        password: Some(password),
+    })
+}
+
+impl Access {
+    /// 保存时的统一写法，[`parse_access`] 能读回来
+    pub fn canonical(&self) -> String {
+        let mut s = self
+            .pin
+            .as_ref()
+            .map(format_fingerprint)
+            .unwrap_or_default();
+        if let Some(p) = &self.password {
+            s.push('#');
+            s.push_str(p.as_str());
+        }
+        s
+    }
 }
 
 /// 与服务器的连接状态（托盘 / 控制台按各自的界面语言显示）
@@ -467,7 +521,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// `first`：紧跟着 Hello 发的第一条消息（被控端的 `Register`），不等服务器回答 Hello，省一个往返。
 /// 服务器按顺序读；版本不兼容时它回答完就关掉，这条消息也就没人看了。
 ///
-/// 失败时返回的 [`Problem`]：证书指纹不符 → `CertMismatch`，版本不一致 → `Incompatible`，
+/// 失败时返回的 [`Problem`]：证书指纹不符 → `CertMismatch`，版本不一致 → `Incompatible`，接入密码不对 → `AccessDenied`，
 /// 其它（解析地址、网络、超时……）→ `ServerUnreachable`。
 pub async fn connect_signal(
     cfg: &LinkConfig,
@@ -500,7 +554,8 @@ async fn handshake(
     let (endpoint, punch, conn, fp) =
         connect_any(&cfg.server, addrs.clone(), sni.clone(), expected, mismatch).await?;
     let (mut send, mut recv) = conn.open_bi().await?;
-    let hello = ClientHello::new(role, cfg.name.clone(), cfg.os.clone());
+    let hello = ClientHello::new(role, cfg.name.clone(), cfg.os.clone())
+        .with_password(cfg.password.clone());
     let mut out = framing::encode(&hello);
     if let Some(m) = first {
         framing::append_msg(&mut out, m);
@@ -530,6 +585,13 @@ async fn handshake(
         }
         .into());
     }
+    match resp.refused {
+        None => {}
+        Some(HelloRefusal::Password) => return Err(Problem::AccessDenied.into()),
+        Some(HelloRefusal::Limited) => return Err(Problem::RateLimited.into()),
+        Some(HelloRefusal::Full) => bail!("the server has too many connections, try again later"),
+        Some(HelloRefusal::Unknown(n)) => bail!("the server refused the connection (reason {n})"),
+    }
     let family = crate::direct::canonical(conn.remote_address()).is_ipv4();
     let other: Vec<_> = addrs
         .into_iter()
@@ -542,6 +604,7 @@ async fn handshake(
             other,
             sni,
             fp,
+            password: cfg.password.clone(),
             last: Default::default(),
         });
     }
@@ -562,6 +625,7 @@ pub(crate) struct Observer {
     other: Vec<SocketAddr>,
     sni: String,
     fp: [u8; 32],
+    password: Option<Password>,
     last: tokio::sync::Mutex<Option<(Instant, Option<SocketAddr>)>>,
 }
 
@@ -578,7 +642,7 @@ impl Observer {
         let cfg = client_config(Some(self.fp), Arc::new(Seen::default())).ok()?;
         for &addr in &self.other {
             if let Ok(conn) = endpoint.connect_with(cfg.clone(), addr, &self.sni) {
-                attempts.spawn(observe(conn, addr.is_ipv4()));
+                attempts.spawn(observe(conn, addr.is_ipv4(), self.password.clone()));
             }
         }
         let result = tokio::time::timeout(Duration::from_millis(900), async {
@@ -599,15 +663,16 @@ impl Observer {
     }
 }
 
-async fn observe(connecting: quinn::Connecting, ipv4: bool) -> Result<SocketAddr> {
+async fn observe(
+    connecting: quinn::Connecting,
+    ipv4: bool,
+    password: Option<Password>,
+) -> Result<SocketAddr> {
     let conn = connecting.await?;
     let (mut tx, mut rx) = conn.open_bi().await?;
-    tx.write_all(&framing::encode(&ClientHello::new(
-        Role::Observe,
-        String::new(),
-        String::new(),
-    )))
-    .await?;
+    let hello =
+        ClientHello::new(Role::Observe, String::new(), String::new()).with_password(password);
+    tx.write_all(&framing::encode(&hello)).await?;
     tx.finish()?;
     let mut buf = Vec::new();
     anyhow::ensure!(
@@ -797,6 +862,7 @@ mod tests {
             other: vec![addr],
             sni: "localhost".into(),
             fp,
+            password: Password::new("observer-secret"),
             last: Default::default(),
         };
         let wrong = probe([0; 32]);
@@ -820,6 +886,7 @@ mod tests {
             assert_eq!(
                 hello,
                 ClientHello::new(Role::Observe, String::new(), String::new())
+                    .with_password(Password::new("observer-secret"))
             );
             let mut hello = ServerHello::new(None);
             hello.observed = Some(conn.remote_address());
@@ -857,6 +924,36 @@ mod tests {
         // 整行日志粘贴进来：报错而不是从里面凑出 64 个"十六进制"字符
         assert!(parse_fingerprint(&format!("fingerprint: {hex}")).is_err());
         assert_eq!(format_fingerprint(&[0x3a; 32]), hex);
+    }
+
+    #[test]
+    fn access_passwords_need_a_pin_and_never_reach_logs() {
+        let hex = "3a".repeat(32);
+        let secret = "correct-horse#battery";
+        let access = parse_access(&format!(" {} #{secret}\n", ["3A"; 32].join(":"))).unwrap();
+        assert_eq!(access.pin, Some([0x3a; 32]));
+        assert_eq!(access.password.as_ref().unwrap().as_str(), secret);
+        assert_eq!(access.canonical(), format!("{hex}#{secret}"));
+        assert_eq!(parse_access(&access.canonical()).unwrap(), access);
+        assert!(!format!("{access:?}").contains("horse"));
+        assert_eq!(parse_access("").unwrap(), Access::default());
+        assert_eq!(parse_access(&hex).unwrap().canonical(), hex);
+        for bad in [
+            format!("#{secret}"),
+            format!("{hex}#"),
+            format!("{hex}#short"),
+            format!("{hex}#has a space inside"),
+            format!("{hex}#{}", "x".repeat(129)),
+            format!("{}#{secret}", "3a".repeat(31)),
+        ] {
+            let e = format!("{:#}", parse_access(&bad).unwrap_err());
+            assert!(!e.contains("horse") && !e.contains("space inside"), "{e}");
+        }
+        // 单独保存的指纹（首次信任记录）里不能混进密码
+        assert!(parse_fingerprint(&access.canonical()).is_err());
+        let cfg = LinkConfig::new("a:1", &access.canonical(), "n", "o").unwrap();
+        assert!(cfg.pinned() && cfg.password.is_some());
+        assert!(!format!("{cfg:?}").contains("horse"));
     }
 
     #[test]

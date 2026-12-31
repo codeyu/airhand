@@ -11,7 +11,8 @@ use airhand_link::host::{
     Admission, Admitted, Encoded, Gate, HostCmd, HostEvents, Pairing, PairingState, PairingStore,
 };
 use airhand_link::net::{
-    MemoryTrust, TrustStore, format_fingerprint, parse_fingerprint, relay_address,
+    Access, MemoryTrust, TrustStore, format_fingerprint, parse_access, parse_fingerprint,
+    relay_address,
 };
 use airhand_link::secure::{Identity, PairingAttempt};
 use airhand_link::tasks::OwnedTask;
@@ -52,11 +53,12 @@ pub struct SavedCode {
     pub secret: String,
 }
 
-/// A live activation cannot silently move to a new listener or relay pin.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A live activation cannot silently move to a new listener, relay pin or
+/// access password.
+#[derive(Clone, PartialEq, Eq)]
 enum Target {
     Lan(u16),
-    Relay(Option<[u8; 32]>),
+    Relay(Access),
 }
 
 pub(super) struct Prepared {
@@ -108,12 +110,12 @@ pub(super) fn prepare(
                 "duplicate host relay"
             );
             ensure!(addresses.len() <= MAX_RELAYS, "too many shared relays");
-            let pin = parse_fingerprint(&cfg.fingerprint)?;
+            let access = parse_access(&cfg.fingerprint)?;
             ensure!(
-                cfg.fingerprint.is_empty() || pin.is_some(),
+                cfg.fingerprint.is_empty() || access.pin.is_some(),
                 "invalid host pin"
             );
-            Target::Relay(pin)
+            Target::Relay(access)
         };
         ensure!(
             !cfg.token.is_empty() && cfg.token.len() <= 128 && tokens.insert(&cfg.token),
@@ -149,7 +151,7 @@ pub(super) fn prepare(
                 "invalid saved control code"
             );
             ensure!(
-                matches!(target, Target::Relay(Some(_))) || trust.is_some(),
+                matches!(&target, Target::Relay(a) if a.pin.is_some()) || trust.is_some(),
                 "saved host code requires relay trust"
             );
             Some(Reclaim {
@@ -171,8 +173,8 @@ pub(super) fn prepare(
             );
         }
         additions.push(Prepared {
-            link: match target {
-                Target::Lan(port) => LinkConfig::lan(port, name, os),
+            link: match &target {
+                Target::Lan(port) => LinkConfig::lan(*port, name, os),
                 Target::Relay(_) => LinkConfig::new(&cfg.server, &cfg.fingerprint, name, os)?,
             },
             token: cfg.token.clone(),

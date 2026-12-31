@@ -96,7 +96,7 @@ final class SessionConnection {
             }
             var reason: Problem?
             if case .disconnected(let p) = server {
-                if ["incompatible", "certMismatch", "failed"].contains(p.kind) { return (0, p) }
+                if ["incompatible", "certMismatch", "accessDenied", "failed"].contains(p.kind) { return (0, p) }
                 reason = p
             }
             if handle == 0 { return (0, reason ?? Problem(kind: "notConnected")) }

@@ -311,6 +311,14 @@ fn fingerprint_check_matches_the_host_pin_parser() {
         "ab".repeat(31),
         format!("sha256: {hex}"),
         "é".into(),
+        format!("{hex}#correct-horse#1"),
+        format!("{hex} # correct-horse \n"),
+        format!("{hex}#too-short"),
+        format!("{hex}#"),
+        format!("{hex}#with a space"),
+        format!("{hex}#{}", "x".repeat(128)),
+        format!("{hex}#{}", "x".repeat(129)),
+        "#correct-horse".into(),
     ] {
         assert_eq!(
             super::fingerprint_is_valid(&s),
@@ -318,6 +326,25 @@ fn fingerprint_check_matches_the_host_pin_parser() {
             "{s:?}"
         );
     }
+}
+
+#[test]
+fn a_build_without_a_relay_seeds_an_empty_list_that_accepts_new_entries() {
+    let text = seeded_document("", "").unwrap().to_string();
+    let (settings, hosts) = validate_host(&text).unwrap();
+    assert_eq!(settings, Settings::default());
+    assert!(hosts.relays.is_empty());
+    with_file(&text, |_| {
+        assert!(saved().is_empty());
+        let added = HostRelay {
+            choice: ServerChoice::new("relay:4433", "").unwrap(),
+            enabled: true,
+        };
+        change("relay:4433", None, Some(&added)).unwrap();
+        let entries = saved();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].relay, added);
+    });
 }
 
 #[test]

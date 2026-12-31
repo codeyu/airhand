@@ -108,6 +108,8 @@ pub enum Origin {
     Relay {
         router: Arc<Router>,
         code: u32,
+        /// 本机的名称和系统：放行之后在加密的握手里告诉控制端
+        host: (String, String),
     },
     Lan {
         config: Arc<LinkConfig>,
@@ -275,7 +277,11 @@ where
                     info!(session_id, name = %peer.name, ip = %peer.ip, "controller wants to connect");
                     let run = session(Incoming {
                         conn: sig.conn.clone(),
-                        origin: Origin::Relay { router: router.clone(), code },
+                        origin: Origin::Relay {
+                            router: router.clone(),
+                            code,
+                            host: (link.name.clone(), link.os.clone()),
+                        },
                         session_id,
                         init,
                         peer,

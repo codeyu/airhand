@@ -361,9 +361,9 @@ class SettingsStore internal constructor(text: String?, private val systemName: 
 
     /** 控制和共享可能同时首次连接。后到的证书必须与先记下的一致，不能让两条连接各信一张。 */
     fun learnTrust(server: String, fp: String): Boolean {
-        val learned = Relay.normalizeFp(fp)?.ifEmpty { null } ?: return false
+        val learned = Relay.normalizePin(fp)?.ifEmpty { null } ?: return false
         val saved = update { it.withTrust(server, learned) }.second.relay(server) ?: return false
-        return saved.fingerprint.ifEmpty { saved.remembered } == learned
+        return saved.pin.ifEmpty { saved.remembered } == learned
     }
 
     /** 告诉对方的本机名称 */

@@ -32,12 +32,16 @@ fun setting(prop: String, env: String): String? =
 val defaultServer = setting("airhand.server", "AIRHAND_SERVER") ?: "127.0.0.1:4433"
 val defaultFingerprint = setting("airhand.serverFp", "AIRHAND_SERVER_FP") ?: ""
 run {
-    // 指纹写错了在构建时就报错（规则与 airhand_link::net::parse_fingerprint 相同）
+    // 指纹写错了在构建时就报错（规则与 airhand_link::net::parse_access 相同）
+    val pin = defaultFingerprint.substringBefore('#')
+    val password = defaultFingerprint.substringAfter('#', "").trim()
     val hexDigits = "0123456789abcdef"
-    val ok = defaultFingerprint.all { it.isWhitespace() || it == ':' || it.lowercaseChar() in hexDigits }
-    val digits = defaultFingerprint.count { it.lowercaseChar() in hexDigits }
-    require(ok && (digits == 0 || digits == 64)) {
-        "AIRHAND_SERVER_FP must be the 64 hex digit fingerprint printed in the server log (`:` and spaces are allowed)"
+    val ok = pin.all { it.isWhitespace() || it == ':' || it.lowercaseChar() in hexDigits }
+    val digits = pin.count { it.lowercaseChar() in hexDigits }
+    val passwordOk = '#' !in defaultFingerprint ||
+        digits == 64 && password.length in 12..128 && password.all { it in '!'..'~' }
+    require(ok && passwordOk && (digits == 0 || digits == 64)) {
+        "AIRHAND_SERVER_FP must be the 64 hex digit fingerprint printed in the server log (`:` and spaces are allowed), optionally followed by #password (12 to 128 visible ASCII characters)"
     }
 }
 
@@ -73,7 +77,7 @@ android {
         versionCode = appVersionCode
         versionName = appVersion
         buildConfigField("String", "DEFAULT_SERVER", "\"${defaultServer.replace("\"", "")}\"")
-        buildConfigField("String", "DEFAULT_SERVER_FP", "\"${defaultFingerprint.trim()}\"")
+        buildConfigField("String", "DEFAULT_SERVER_FP", "\"${defaultFingerprint.trim().replace("\\", "\\\\").replace("\"", "\\\"")}\"")
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
         buildConfigField("String", "UPDATE_PUBLIC_KEY", "\"$updatePublicKey\"")
         ndk { abiFilters += rustAbis }
